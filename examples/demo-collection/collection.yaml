@@ -1,0 +1,7 @@
+name: Demo API
+variables:
+  baseUrl: http://localhost:4010
+# Every request inherits this unless it sets its own auth
+auth:
+  type: bearer
+  token: "{{token}}"

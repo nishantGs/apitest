@@ -1,0 +1,13 @@
+name: List users
+method: GET
+url: "{{baseUrl}}/users"
+params:
+  page: "1"
+assert:
+  - status: 200
+  - jsonpath: $.data
+    type: array
+  - jsonpath: $.data.length
+    gte: 1
+  - jsonpath: $.data[*].name
+    contains: Ram

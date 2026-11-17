@@ -1,0 +1,7 @@
+name: local
+variables:
+  baseUrl: http://localhost:4010
+  username: admin
+  password: secret
+secrets:
+  - password
