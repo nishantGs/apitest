@@ -32,6 +32,7 @@ describe('example collection', () => {
       'Login', 'Create user', 'Get user', 'List users', 'Delete user',
     ]);
     expect(flattenRequests(col.items, 'users')).toHaveLength(4);
+    expect(flattenRequests(col.items, '.\\users\\')).toHaveLength(4);
   });
 
   it('runs end to end, chaining extracted variables', async () => {
@@ -112,7 +113,7 @@ describe('executor', () => {
     const refused = await runRequest({ name: 'r', method: 'GET', url: 'http://127.0.0.1:1/' }, { scope: s });
     expect(refused.error).toMatch(/Connection refused/);
     expect(refused.passed).toBe(false);
-  });
+  }, 15_000); // Windows retries refused localhost connections for ~2 s
 
   it('flags unresolved variables', async () => {
     const r = await runRequest({ name: 'u', method: 'GET', url: `${baseUrl}/echo?t={{missing}}` }, { scope: scope() });

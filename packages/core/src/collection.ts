@@ -237,7 +237,8 @@ export async function loadCollection(rootDir: string): Promise<Collection> {
 /** All requests in run order. Optionally only those under a folder path. */
 export function flattenRequests(items: CollectionItem[], folder?: string): RequestItem[] {
   const out: RequestItem[] = [];
-  const prefix = folder?.replace(/^\.?\/*|\/+$/g, '');
+  // Accept Windows-style "users\admin" as well as "users/admin"
+  const prefix = folder?.replace(/\\/g, '/').replace(/^\.?\/*|\/+$/g, '');
   const walk = (list: CollectionItem[]) => {
     for (const it of list) {
       if (it.kind === 'folder') walk(it.items);
