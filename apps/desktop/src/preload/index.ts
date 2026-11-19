@@ -13,6 +13,9 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
 const api: DesktopApi = {
   openCollectionDialog: () => invoke(IPC.collectionOpen),
   createCollection: (root) => invoke(IPC.collectionCreate, root),
+  createSampleCollection: () => invoke(IPC.collectionCreateSample),
+  removeRecent: (root) => invoke(IPC.recentRemove, root),
+  updateOnboarding: (patch) => invoke(IPC.onboardingUpdate, patch),
   loadCollection: (root) => invoke(IPC.collectionLoad, root),
   onCollectionChanged: (cb) => subscribe<string>(IPC.collectionChanged, cb),
   exportCollection: (root, opts) => invoke(IPC.collectionExport, root, opts),
@@ -44,7 +47,7 @@ const api: DesktopApi = {
   setLocalState: (root, patch) => invoke(IPC.localSet, root, patch),
 
   importCurl: (command) => invoke(IPC.curlImport, command),
-  pickImportFiles: () => invoke(IPC.importPick),
+  pickImportFiles: (openRoot) => invoke(IPC.importPick, openRoot),
   chooseImportFolder: (defaultPath) => invoke(IPC.importChooseFolder, defaultPath),
   commitImport: (id, target) => invoke(IPC.importCommit, id, target),
   toCurl: (request) => invoke(IPC.curlExport, request),

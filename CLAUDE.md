@@ -4,14 +4,15 @@ A lightweight Postman-style API testing tool. Plain YAML collections kept in git
 
 ## Commands
 - `npm install`: install all workspaces
-- `npm run build`: `tsc -b` for core and cli. Run it after changing core, because the CLI imports the built `dist/`
+- `npm run build`: `tsc -b` for core, cli and the sync server. Run it after changing core, because the CLI and server import the built `dist/`
+- `npm run server:start`: the sync server (`APITEST_PGLITE_DIR=./data` for an on-disk embedded database; see `deploy/README.md`)
 - `npm test`: vitest, unit and end-to-end tests (e2e starts `examples/demo-server.mjs` on a random port)
 - `npm run demo:server`, then `npm run demo:run` (or `npm run demo:run:data`: 3 data rows, writes `reports/report.html`): manual end-to-end check on port 4010
 - `node packages/cli/dist/index.js --help`
 - `npm run desktop:dev`: Electron app with hot reload
 - `npm run desktop:test`: build the app and run `apps/desktop/test/smoke.mjs` (Playwright drives the real Electron app against a temp copy of the demo collection). Run it after UI or IPC changes
 - `npm run typecheck -w @apitest/desktop`: typecheck main, preload and renderer
-- `npm run desktop:dist`: Windows NSIS installer in `apps/desktop/release/`
+- `npm run desktop:dist`: Windows NSIS installer `apps/desktop/release/apitest-setup-<version>.exe`; then `npm run test:installed -w @apitest/desktop` installs it silently, runs the smoke test against the installed app and uninstalls
 
 ## Layout
 - `packages/core/src/`
@@ -35,6 +36,9 @@ A lightweight Postman-style API testing tool. Plain YAML collections kept in git
   - `data.ts`: data files for data-driven runs: `parseCsv` (RFC 4180, BOM, CRLF, multi-line quoted fields), `parseJsonData` (array of objects; non-strings become JSON text), `loadDataFile`
   - `bundle.ts`: the apitest bundle (`.apitest.json`), the export format: the collection's files as they are on disk (binary as base64), **never** `.apitest/`; `collection.yaml` and environments are re-serialized so secret values can't leave even from old files. `validateBundle` rejects unsafe paths (`..`, absolute, drive letters, `.apitest/`); `writeBundle` only writes into an empty folder. Export is desktop-only by decision (no CLI command).
   - `importers/`: `parseImport` detects and converts Postman v2.0/v2.1 collections and environments (`postman.ts`) and OpenAPI 3.x / Swagger 2.0 (`openapi.ts`); `writeImportedCollection` writes a new numbered collection folder and refuses non-empty folders. Fixtures for the demo API are in `examples/import/`; `test/import.test.ts` imports them and runs them against the demo server
+  - `sync/items.ts`: a collection as flat sync items (`collectionToItems`, `itemsToBundle` which validates, `writeItemsToFolder`); `sync/client.ts`: `SyncClient` for the sync server's API
+  - `sample.ts`: the first-run sample collection (`writeSampleCollection`)
+- `apps/server/`: the self-hosted sync server (M10). `src/app.ts` (`buildApp`: all routes, roles, WebSocket), `db.ts` (`Db` over `pg` or PGlite, `migrate`), `migrations.ts`, `oidc.ts` + `jwt.ts` (OpenID Connect, ID token checks with node:crypto), `hub.ts` (WebSocket fan-out), `config.ts` (env vars), `crypto.ts` (scrypt, tokens). Tests in `apps/server/test/` use in-memory PGlite and `fake-oidc.ts`. `Dockerfile` (build context: repo root); `deploy/` has docker-compose.yml (server + Postgres + Caddy), Caddyfile, .env.example and the self-hosting guide
 - `packages/cli/src/index.ts`: `run`, `init`, `import` and `import-curl` via `node:util` parseArgs. Exit codes: 0 pass, 1 test failure, 2 usage error
 - `apps/desktop/`: Electron app (electron-vite, React, CodeMirror 6)
   - `src/shared/ipc.ts`: channel names and the typed `DesktopApi`, the only contract between renderer and main
@@ -99,6 +103,24 @@ All seven MVP screens below exist and are covered by the smoke test. Desktop dec
 - Desktop: data files are chosen through `data:pick` (an open dialog); the main process remembers chosen paths and `run:start` refuses any other `dataFile`. The file is read again at each run. The data preview is masked like everything else.
 - The demo collection's "Create user" uses `{{fullName}}` (collection variable `Ram`), so `examples/data/users.csv` drives it. The demo server's `/flaky?key=&fail=&status=` fails `fail` times per key, then answers 200 (retry tests).
 
+## M8 (importers, installer, first run)
+- Imported requests and folders carry `importedFrom` (YAML field; `postman:<item id>` or `postman:path:<names>` when the export has no ids, `openapi:<operationId>` or `openapi:<METHOD> <path>`, folders `openapi:tag:<name>`). `createRequest` and `duplicateRequest` drop it, so a copy is never matched. `updateImportedCollection` (CLI `import --update`, app Import → Update) matches by it: source fields replace, fields the source doesn't set are kept (your assertions, scripts, retries); your scripts beat a commented copy; new items are numbered after the existing ones; nothing is deleted (`notInSource`); collection variables are only added; environments with a taken name are skipped. It refuses a collection with no `importedFrom` at all.
+- Postman scripts are **kept commented out** (`commentedScript`), never run: pre-request, folder and collection scripts always; a test script only when some line could not be converted (the converted lines are assertions already). `pm.*` is still not emulated.
+- Saved responses (Postman `response[]`) and OpenAPI response `example`/`examples` (only explicit ones, never generated from a schema; numeric status codes only) become saved examples through `FileStore.saveExample`. `ImportedItem` requests have `examples`; `countItems` counts them.
+- Postman OAuth 2.0 client credentials / authorization code (± PKCE) → `oauth2` auth (plain authorization code gets `pkce: false`); implicit and password stay bearer `{{accessToken}}`. OpenAPI `clientCredentials`/`authorizationCode` flows (Swagger 2 `application`/`accessCode`) → `oauth2` with `{{clientId}}`/`{{clientSecret}}`; relative token URLs get `{{baseUrl}}`.
+- Fixtures: `packages/core/test/fixtures/import/` has the Petstore OpenAPI 3 spec (with response examples) and a Postman sample collection that runs against the demo server; `test/import-m8.test.ts` covers both and the update flow.
+- First run: `writeSampleCollection` (core `sample.ts`; `apitest init --sample`; the welcome screen's "Try the sample collection", which asks for a parent folder and writes `apitest-sample[-N]`). It calls httpbin.org; `test/sample.test.ts` runs it against a local stand-in. Settings gain `recentCollections` (max 8, filtered to existing collections and allowed as roots on read) and `onboarding` (the Getting started checklist: `environment`, `sent`, `saved`, `ran`, `dismissed`, ticked by the renderer through `onboarding:update`).
+- Installer: `electron-builder.yml` (NSIS, per-user by default with an "everyone" choice, shortcuts, `apitest-setup-<version>.exe`, English locale only). The icon is drawn by `apps/desktop/scripts/make-icon.mjs` (no dependencies) into `build/icon.ico` and `build/icon.png`; rerun it after changing the design. `npm run test:installed -w @apitest/desktop` installs the built setup silently into a temp folder, runs the whole smoke test against the installed exe (`APITEST_EXE`), and uninstalls. Not code-signed.
+
+## M10 (sync server)
+- `apps/server`: Fastify 5, `@fastify/websocket`, `pg`. Without `DATABASE_URL` it runs on **PGlite** (Postgres in WebAssembly; `APITEST_PGLITE_DIR` or memory), which is also what the tests use: no Docker or Postgres needed on the dev machine. Docker Compose is in `deploy/` (not verified on this machine: no Docker here).
+- Collections are stored as **items** (`items` table: one row per collection/folder/request/environment/example/file, keyed by id, with `parent_id` and `sort`), converted by core `sync/items.ts`. It is built on the bundle export, so the same rules hold: nothing from `.apitest/`, and **secret variables never carry a value** (stripped both when making items and when writing them). `itemsToBundle` validates a whole set (ids, parents, kinds, cycles, unsafe names, duplicate paths, invalid requests) and the server runs it on every upload: a stored collection always writes back. Downloads write through `writeBundle` (empty folder only). Content with a NUL character travels as base64.
+- Item `data` is a Postgres **`json`** column, not `jsonb`: jsonb reorders object keys, which reordered JSON request bodies. Changes are detected with a key-sorted comparison. The server test compares downloaded items by exact JSON text.
+- Versions: `collections.version` goes up once per upload that changes something; changed items get that version; items left out become tombstones (`deleted_at`). `GET …/changes?since=N` returns both (groundwork for M11).
+- Auth: email + password (scrypt), opaque bearer tokens stored as SHA-256, 30-day sessions. Signup is `invite` by default (the first account, people with an invitation, and OIDC users with a pending invitation) or `open`. Invitations are per email, 7 days, one use; `/invite/<token>` is a small HTML page. OIDC: generic discovery + PKCE + state/nonce stored in the DB; a sign-in may only return to loopback, the public URL or `APITEST_OIDC_RETURN_URLS`; the client gets a one-time code (`POST /api/auth/oidc/exchange`). A provider email joins an existing account only when `email_verified` is true.
+- Roles are already checked on the server (viewer < editor < owner; non-members get 404). A workspace always keeps one owner. M12 adds presence and run history.
+- WebSocket `/api/ws` (token in the `Authorization` header or `?token=`): `subscribe` to a workspace; events `collection.changed/deleted`, `members.changed`, `workspace.changed`, `workspace.removed`. One process only (no LISTEN/NOTIFY yet).
+
 Original plan:
 Suggested stack: Electron + Vite + React + TypeScript (electron-vite), CodeMirror 6 for body and response editors, electron-builder for the Windows installer (NSIS).
 
@@ -114,13 +136,12 @@ MVP screens:
 IPC surface (preload, contextIsolation on, nodeIntegration off): `collection:open`, `collection:load`, `request:save`, `request:delete`, `request:send`, `run:start`, `run:stop`, `run:event`, `env:save`, `curl:import`.
 
 ## Roadmap after Phase 1
-- **Decided:** shared workspaces inside the app are part of the MVP (MVP.md M10–M12, after M8), on a **self-hosted** sync server only (Docker; no central hosted service). Build order: M5–M8, M9 (git), then M10–M12, then release.
+- **Decided:** shared workspaces inside the app are part of the MVP (MVP.md M10–M12, after M8), on a **self-hosted** sync server only (Docker; no central hosted service). Build order: M5–M8, M9 (git), then M10–M12, then release. (Nov 2026: the user chose to do M10 before M9.)
 - **v1.1:** ~~Postman v2.1 and OpenAPI import, code snippets, cookie storage, OAuth2, HTTP proxy, TLS options~~ (done; M5).
 - **v1.2:** ~~sandboxed JS scripts~~ (done; M6), ~~data-driven runs, retries, HTML report~~ (done; M7).
 - **v2:** GraphQL, WebSocket, gRPC, contract tests, mock server, OS keychain for secrets.
 
 ## Known gaps
-- The importers don't carry Postman saved responses or OpenAPI response examples over as examples yet (M8).
 - Runner results can't be saved as examples or bodies yet; send the request on its own.
 - "Save body…" writes the bytes as received, unmasked (it is the server's response); examples and history are masked.
 - The CLI doesn't read app globals (they live in the desktop app's settings).
@@ -128,11 +149,13 @@ IPC surface (preload, contextIsolation on, nodeIntegration off): `collection:ope
 - Electron 45's clipboard is async; "Copy as cURL" could not be verified against the real OS clipboard in the test environment (the smoke test records what is copied instead).
 - Desktop: drag and drop moves items between folders but doesn't reorder within a folder (order comes from file names and `seq`).
 - Desktop: secrets are masked by exact value, so a secret inside base64 (basic auth header) is not masked in history.
-- Desktop: no app icon yet (electron-builder uses the default).
 - Import: Postman scripts are matched line by line against known patterns, not run. OpenAPI `application/octet-stream` bodies, cookie API keys and external `$ref` files are not supported. Parsing an 11 MB YAML spec (GitHub) takes about 4 s, most of it in the `yaml` library.
-- Import: Postman OAuth 2.0 auth still becomes a bearer `{{token}}`, and `pm.*` scripts are converted to assertions/extracts rather than kept as scripts (MVP.md §7 wants them copied; M8).
+- Import: Postman OAuth 2.0 implicit and password grants become a bearer `{{accessToken}}`; `pm.*` scripts are kept commented out, not run (no `pm` compatibility layer). Re-import never deletes items that left the source; it lists them.
 - OAuth 2.0: no implicit or password grants, no device code; the CLI can't do authorization code.
 - Client certificate passphrases are stored in `settings.json` in plain text (OS keychain is v2).
 - Scripts are synchronous: no `fetch`, `setTimeout` or `await` inside a script; `at.sendRequest` is not there.
 - Runner: "Re-run failed" reruns the failed requests for every iteration, not only the iterations where they failed. Runner options (iterations, retries, data file) are not remembered between app restarts.
 - The cookie viewer shows cookie values unmasked (they are not secrets by declaration), and a `Cookie` header from the jar is not masked in history.
+- Installer: not code-signed (SmartScreen warns on first run); no auto-update.
+- Sync server: the Docker image and Compose setup could not be run on the dev machine (no Docker); CI builds the image and checks /api/health on Linux. One server process only (WebSocket events don't cross processes). No email sending (invitation links are shared by hand), no password reset, no admin UI; the login rate limit is in memory. Uploads replace a whole collection; item-level saves and edit locks come with M11.
+- Sync: a folder without requests (e.g. one holding only `file:` scripts) loads as a folder, so a download writes a `folder.yaml` into it.

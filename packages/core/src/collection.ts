@@ -217,6 +217,7 @@ export function normalizeRequest(raw: unknown, fallbackName = 'Untitled'): Reque
   if (options) def.options = options;
   const scripts = normalizeScripts(r.scripts);
   if (scripts) def.scripts = scripts;
+  if (typeof r.importedFrom === 'string' && r.importedFrom) def.importedFrom = r.importedFrom;
   // Keep the id first so the visible fields stay in their usual order.
   return def.id ? { id: def.id, ...def } : def;
 }
@@ -239,17 +240,21 @@ export function serializeRequest(def: RequestDef): string {
   if (def.retries) out.retries = serializeRetries(def.retries);
   if (def.options && Object.keys(def.options).length) out.options = def.options;
   if (hasScripts(def.scripts)) out.scripts = def.scripts;
+  if (def.importedFrom) out.importedFrom = def.importedFrom;
   return dump(out);
 }
 
 /** folder.yaml. Secret variable values are never included (FileStore.saveFolder moves them to local state). */
-export function serializeFolder(folder: Pick<FolderItem, 'id' | 'name' | 'seq' | 'auth' | 'scripts' | 'variables' | 'description'>): string {
+export function serializeFolder(
+  folder: Pick<FolderItem, 'id' | 'name' | 'seq' | 'auth' | 'scripts' | 'variables' | 'description' | 'importedFrom'>,
+): string {
   const out: Record<string, unknown> = { id: folder.id, name: folder.name };
   if (folder.seq !== undefined && Number.isFinite(folder.seq)) out.seq = folder.seq;
   if (folder.description?.trim()) out.description = folder.description;
   if (folder.variables?.length) out.variables = serializeVariables(folder.variables);
   if (folder.auth && folder.auth.type !== 'inherit') out.auth = folder.auth;
   if (hasScripts(folder.scripts)) out.scripts = folder.scripts;
+  if (folder.importedFrom) out.importedFrom = folder.importedFrom;
   return dump(out);
 }
 
@@ -321,6 +326,7 @@ async function loadFolder(
       };
       if (typeof meta.seq === 'number') folder.seq = meta.seq;
       if (typeof meta.description === 'string' && meta.description) folder.description = meta.description;
+      if (typeof meta.importedFrom === 'string' && meta.importedFrom) folder.importedFrom = meta.importedFrom;
       try {
         const auth = normalizeAuth(meta.auth);
         if (auth) folder.auth = auth;

@@ -125,7 +125,9 @@ export class FileStore implements WorkspaceStore {
     await mkdir(dir, { recursive: true });
     const full = freePath(dir, slugify(def.name), '.yaml');
     // Always a new id: the definition may come from a copy, history or an import.
-    const item: RequestItem = { kind: 'request', path: toRel(this.root, full), request: { ...def, id: uuidv7() } };
+    // A copy is not the imported original, so re-importing must not match it.
+    const { importedFrom: _source, ...rest } = def;
+    const item: RequestItem = { kind: 'request', path: toRel(this.root, full), request: { ...rest, id: uuidv7() } };
     await this.saveRequest(item);
     return item;
   }
@@ -141,6 +143,7 @@ export class FileStore implements WorkspaceStore {
       path: toRel(this.root, target),
       request: { ...structuredClone(source.request), id: uuidv7(), name: `${source.request.name} copy` },
     };
+    delete item.request.importedFrom;
     await this.saveRequest(item);
     return item;
   }

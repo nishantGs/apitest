@@ -1,6 +1,6 @@
-import type { Assertion, Auth, Body, EnvironmentInput, HttpMethod, RequestDef, Variable } from '../types.js';
+import type { Assertion, Auth, Body, EnvironmentInput, HttpMethod, OAuth2Auth, RequestDef, ScriptSet, Variable } from '../types.js';
 import { HTTP_METHODS } from '../types.js';
-import { isObject, str, truncateName, Warnings, type ImportedCollection, type ImportedItem } from './common.js';
+import { commentedScript, isObject, str, truncateName, Warnings, type ImportedCollection, type ImportedExample, type ImportedItem } from './common.js';
 
 /*
  * Postman collection format v2.0 / v2.1 (what Postman exports today).
@@ -35,11 +35,8 @@ export function parsePostmanCollection(doc: Obj, warn: Warnings): ImportedCollec
   let auth: Auth | undefined;
   if (isObject(doc.auth)) auth = convertAuth(doc.auth, ctx, 'the collection');
 
-  if (asArray(doc.event).some(hasScript)) {
-    warn.add('Collection-level scripts were skipped. JavaScript scripting is not supported yet.');
-  }
-
-  const items = convertItems(asArray(doc.item), ctx);
+  const scripts = keptScripts(doc, 'the collection', ctx);
+  const items = convertItems(asArray(doc.item), ctx, []);
 
   if (dynamicSeen.size) {
     warn.add(
@@ -48,12 +45,47 @@ export function parsePostmanCollection(doc: Obj, warn: Warnings): ImportedCollec
     );
   }
 
-  return { name: truncateName(str(info.name) || 'Imported collection'), variables, auth, items };
+  const out: ImportedCollection = { name: truncateName(str(info.name) || 'Imported collection'), variables, auth, items };
+  if (scripts) out.scripts = scripts;
+  const description = descriptionOf(info.description);
+  if (description) out.description = description;
+  return out;
 }
 
 interface Ctx {
   warn: Warnings;
   dynamicSeen: Set<string>;
+}
+
+/** Postman descriptions are text or { content, type }. */
+function descriptionOf(d: unknown): string | undefined {
+  const text = isObject(d) ? str(d.content) : typeof d === 'string' ? d : '';
+  return text.trim() ? text : undefined;
+}
+
+/**
+ * The source id of an item: Postman's own id when the export has one, else
+ * the names leading to it (stable as long as nothing is renamed).
+ */
+function sourceId(raw: Obj, trail: string[]): string {
+  const id = str(raw.id || raw._postman_id);
+  return id ? `postman:${id}` : `postman:path:${trail.join('/')}`;
+}
+
+/**
+ * Collection and folder scripts, kept commented out for review (pm.* does
+ * not run here). Undefined when there are none.
+ */
+function keptScripts(owner: Obj, where: string, ctx: Ctx): ScriptSet | undefined {
+  const out: ScriptSet = {};
+  for (const ev of asArray(owner.event)) {
+    if (!isObject(ev) || !hasScript(ev)) continue;
+    if (ev.listen === 'prerequest') out.pre = commentedScript('Postman', scriptLines(ev));
+    else if (ev.listen === 'test') out.post = commentedScript('Postman', scriptLines(ev));
+  }
+  if (!out.pre && !out.post) return undefined;
+  ctx.warn.add(`Scripts on ${where} were kept, commented out, for you to review (Postman's pm.* API does not run here).`);
+  return out;
 }
 
 const asArray = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
@@ -77,20 +109,60 @@ function vars(s: string, ctx: Ctx): string {
   });
 }
 
-function convertItems(list: unknown[], ctx: Ctx): ImportedItem[] {
+function convertItems(list: unknown[], ctx: Ctx, trail: string[]): ImportedItem[] {
   const out: ImportedItem[] = [];
   for (const raw of list) {
     if (!isObject(raw)) continue;
     const name = truncateName(str(raw.name) || 'Untitled');
+    const here = [...trail, name];
     if (Array.isArray(raw.item)) {
-      if (asArray(raw.event).some(hasScript)) ctx.warn.add(`Scripts on folder "${name}" were skipped.`);
-      const folder: ImportedItem = { kind: 'folder', name, items: convertItems(raw.item, ctx) };
+      const folder: ImportedItem & { kind: 'folder' } = { kind: 'folder', name, importedFrom: sourceId(raw, here), items: convertItems(raw.item, ctx, here) };
       // Requests without their own auth inherit this, the same as in Postman.
       if (isObject(raw.auth)) folder.auth = convertAuth(raw.auth, ctx, `folder "${name}"`);
+      const scripts = keptScripts(raw, `folder "${name}"`, ctx);
+      if (scripts) folder.scripts = scripts;
+      const description = descriptionOf(raw.description);
+      if (description) folder.description = description;
       out.push(folder);
     } else if (raw.request !== undefined) {
-      out.push({ kind: 'request', request: convertRequest(name, raw, ctx) });
+      const request = convertRequest(name, raw, ctx);
+      request.importedFrom = sourceId(raw, here);
+      const examples = convertResponses(raw, ctx);
+      out.push(examples.length ? { kind: 'request', request, examples } : { kind: 'request', request });
     }
+  }
+  return out;
+}
+
+/** Saved responses ("Examples" in Postman) become saved examples. */
+function convertResponses(item: Obj, ctx: Ctx): ImportedExample[] {
+  const out: ImportedExample[] = [];
+  for (const r of asArray(item.response)) {
+    if (!isObject(r)) continue;
+    const status = Number(r.code) || 200;
+    const headers: Record<string, string> = {};
+    for (const h of headerList(r.header)) headers[h.key] = h.value;
+    const ex: ImportedExample = {
+      name: truncateName(str(r.name) || `${status} ${str(r.status)}`.trim()),
+      response: { status, headers },
+    };
+    if (r.status) ex.response.statusText = str(r.status);
+    if (typeof r.body === 'string' && r.body) ex.response.body = r.body;
+    if (typeof r.responseTime === 'number') ex.response.timeMs = r.responseTime;
+    const orig = r.originalRequest;
+    if (isObject(orig) || typeof orig === 'string') {
+      const req: Obj = typeof orig === 'string' ? { url: orig } : orig;
+      const { url, params } = convertUrl(req.url, ctx);
+      const query = new URLSearchParams(params).toString();
+      const reqHeaders: Record<string, string> = {};
+      for (const h of headerList(req.header)) reqHeaders[h.key] = h.value;
+      let method = str(req.method || 'GET').toUpperCase() as HttpMethod;
+      if (!HTTP_METHODS.includes(method)) method = 'GET';
+      ex.request = { method, url: query ? `${url}?${query}` : url, headers: reqHeaders };
+      const body = isObject(req.body) && req.body.mode === 'raw' ? str(req.body.raw) : '';
+      if (body) ex.request.body = body;
+    }
+    out.push(ex);
   }
   return out;
 }
@@ -119,9 +191,10 @@ function convertRequest(name: string, item: Obj, ctx: Ctx): RequestDef {
 
   if (isObject(req.auth)) def.auth = convertAuth(req.auth, ctx, `"${name}"`);
 
-  const { assert, extract } = convertScripts(item, name, ctx);
+  const { assert, extract, scripts } = convertScripts(item, name, ctx);
   if (assert.length) def.assert = assert;
   if (Object.keys(extract).length) def.extract = extract;
+  if (scripts) def.scripts = scripts;
   return def;
 }
 
@@ -297,9 +370,36 @@ function convertAuth(a: Obj, ctx: Ctx, where: string): Auth | undefined {
     case 'apikey':
       return { type: 'apikey', key: p('key'), value: p('value'), in: p('in') === 'query' ? 'query' : 'header' };
     case 'oauth2': {
+      const grant = p('grant_type') || 'authorization_code';
+      const tokenUrl = p('accessTokenUrl');
+      const supported = grant === 'client_credentials' || grant === 'authorization_code' || grant === 'authorization_code_with_pkce';
+      if (supported && tokenUrl) {
+        const out: OAuth2Auth = {
+          type: 'oauth2',
+          grant: grant === 'client_credentials' ? 'client_credentials' : 'authorization_code',
+          tokenUrl,
+          clientId: p('clientId'),
+        };
+        const secret = p('clientSecret');
+        if (secret) out.clientSecret = secret;
+        if (p('scope')) out.scope = p('scope');
+        if (p('audience')) out.audience = p('audience');
+        if (p('client_authentication') === 'body') out.clientAuth = 'body';
+        if (out.grant === 'authorization_code') {
+          if (p('authUrl')) out.authUrl = p('authUrl');
+          if (p('redirect_uri')) out.redirectUri = p('redirect_uri');
+          // Postman only uses PKCE for its "with PKCE" grant; ours is on by default.
+          if (grant === 'authorization_code') out.pkce = false;
+          ctx.warn.add(`OAuth 2.0 authorization code on ${where} needs a sign-in in the desktop app; the CLI can only use client credentials.`);
+        }
+        if (secret && !/^\{\{.+\}\}$/.test(secret.trim())) {
+          ctx.warn.add(`The OAuth 2.0 client secret on ${where} was imported as written. Move it to a secret variable so it is not committed.`);
+        }
+        return out;
+      }
       const token = p('accessToken');
       ctx.warn.add(
-        `OAuth 2.0 on ${where} was converted to a bearer token${token ? '' : ' using {{accessToken}}'}. The token flow itself is not supported yet; set the token in an environment.`,
+        `OAuth 2.0 (${grant}) on ${where} was converted to a bearer token${token ? '' : ' using {{accessToken}}'}. Only client credentials and authorization code are supported; set the token in an environment.`,
       );
       return { type: 'bearer', token: token || '{{accessToken}}' };
     }
@@ -322,14 +422,16 @@ function toJsonPath(accessor: string): string | undefined {
   return '$' + rest;
 }
 
-function convertScripts(item: Obj, name: string, ctx: Ctx): { assert: Assertion[]; extract: Record<string, string> } {
+function convertScripts(item: Obj, name: string, ctx: Ctx): { assert: Assertion[]; extract: Record<string, string>; scripts?: ScriptSet } {
   const assert: Assertion[] = [];
   const extract: Record<string, string> = {};
+  const scripts: ScriptSet = {};
 
   for (const ev of asArray(item.event)) {
     if (!isObject(ev) || !hasScript(ev)) continue;
     if (ev.listen === 'prerequest') {
-      ctx.warn.add(`Pre-request script in "${name}" was skipped. JavaScript scripting is not supported yet.`);
+      scripts.pre = commentedScript('Postman', scriptLines(ev));
+      ctx.warn.add(`Pre-request script in "${name}" was kept, commented out, for you to review (Postman's pm.* API does not run here).`);
       continue;
     }
     if (ev.listen !== 'test') continue;
@@ -389,12 +491,14 @@ function convertScripts(item: Obj, name: string, ctx: Ctx): { assert: Assertion[
       }
     }
     if (unknown > 0) {
+      // Keep the whole script for context; the lines that did convert are assertions already.
+      scripts.post = commentedScript('Postman', lines);
       ctx.warn.add(
-        `Test script in "${name}": ${unknown} line(s) could not be converted to assertions or extracts and were skipped.`,
+        `Test script in "${name}": ${unknown} line(s) could not be converted to assertions or extracts; the script was kept, commented out, for you to review.`,
       );
     }
   }
-  return { assert, extract };
+  return { assert, extract, ...(scripts.pre || scripts.post ? { scripts } : {}) };
 }
 
 /** A JS literal from a script: number, boolean, null or quoted string. */

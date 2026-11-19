@@ -1,0 +1,195 @@
+{
+  "info": {
+    "_postman_id": "6f1c2a3b-9d4e-4f5a-8b6c-7d8e9f0a1b2c",
+    "name": "Sample API (Postman)",
+    "description": "A Postman-style sample: folders with descriptions and scripts, OAuth 2.0, saved responses and test scripts.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": { "type": "text/javascript", "exec": ["console.log('Running ' + pm.info.requestName);"] }
+    }
+  ],
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:4010" },
+    { "key": "clientSecret", "value": "demo-secret" }
+  ],
+  "item": [
+    {
+      "id": "a1-login",
+      "name": "Login",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"Status code is 200\", function () {",
+              "    pm.response.to.have.status(200);",
+              "});",
+              "var jsonData = pm.response.json();",
+              "pm.environment.set(\"token\", jsonData.token);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"admin\",\n  \"password\": \"secret\"\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": { "raw": "{{baseUrl}}/auth/login", "host": ["{{baseUrl}}"], "path": ["auth", "login"] }
+      },
+      "response": [
+        {
+          "name": "Logged in",
+          "originalRequest": {
+            "method": "POST",
+            "header": [],
+            "body": { "mode": "raw", "raw": "{\"username\":\"admin\",\"password\":\"secret\"}" },
+            "url": { "raw": "{{baseUrl}}/auth/login", "host": ["{{baseUrl}}"], "path": ["auth", "login"] }
+          },
+          "status": "OK",
+          "code": 200,
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "body": "{\"token\":\"demo-token-123\",\"expiresIn\":3600}"
+        },
+        {
+          "name": "Wrong password",
+          "originalRequest": {
+            "method": "POST",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/auth/login", "host": ["{{baseUrl}}"], "path": ["auth", "login"] }
+          },
+          "status": "Unauthorized",
+          "code": 401,
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "body": "{\"error\":\"Invalid credentials\"}"
+        }
+      ]
+    },
+    {
+      "id": "f1-users",
+      "name": "Users",
+      "description": { "content": "Create, read and list users. Needs the token from **Login**.", "type": "text/markdown" },
+      "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }] },
+      "event": [
+        { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('JSON body', () => pm.response.to.be.json);"] } }
+      ],
+      "item": [
+        {
+          "id": "a2-create",
+          "name": "Create user",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": { "type": "text/javascript", "exec": ["pm.variables.set('stamp', Date.now());"] }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Created\", function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    pm.response.to.have.header(\"Location\");",
+                  "});",
+                  "var data = pm.response.json();",
+                  "pm.environment.set(\"userId\", data.id);",
+                  "if (data.name.length > 2) { console.log('long name'); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"name\": \"Sita\", \"email\": \"sita@example.com\"}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{baseUrl}}/users", "host": ["{{baseUrl}}"], "path": ["users"] }
+          },
+          "response": []
+        },
+        {
+          "id": "a3-get",
+          "name": "Get user",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/users/:id",
+              "host": ["{{baseUrl}}"],
+              "path": ["users", ":id"],
+              "variable": [{ "key": "id", "value": "{{userId}}" }]
+            }
+          },
+          "response": [
+            {
+              "name": "Not found",
+              "status": "Not Found",
+              "code": 404,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\"error\":\"User not found\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f2-oauth",
+      "name": "OAuth",
+      "item": [
+        {
+          "id": "a4-me",
+          "name": "Who am I (client credentials)",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.response.to.have.status(200);"] } }
+          ],
+          "request": {
+            "auth": {
+              "type": "oauth2",
+              "oauth2": [
+                { "key": "grant_type", "value": "client_credentials", "type": "string" },
+                { "key": "accessTokenUrl", "value": "{{baseUrl}}/oauth/token", "type": "string" },
+                { "key": "clientId", "value": "demo-client", "type": "string" },
+                { "key": "clientSecret", "value": "{{clientSecret}}", "type": "string" },
+                { "key": "scope", "value": "read", "type": "string" },
+                { "key": "client_authentication", "value": "body", "type": "string" },
+                { "key": "addTokenTo", "value": "header", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/oauth/me", "host": ["{{baseUrl}}"], "path": ["oauth", "me"] }
+          },
+          "response": []
+        },
+        {
+          "id": "a5-implicit",
+          "name": "Implicit grant",
+          "request": {
+            "auth": {
+              "type": "oauth2",
+              "oauth2": [
+                { "key": "grant_type", "value": "implicit", "type": "string" },
+                { "key": "authUrl", "value": "https://auth.example.com/authorize", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": "https://api.example.com/me"
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

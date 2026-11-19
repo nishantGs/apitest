@@ -26,8 +26,13 @@ npm run demo:run             # terminal 2: runs examples/demo-collection
 ```bash
 npm run desktop:dev          # start the app with hot reload
 npm run desktop:test         # build it and run the end-to-end smoke test
-npm run desktop:dist         # build a Windows installer into apps/desktop/release/
+npm run desktop:dist         # build the Windows installer: apps/desktop/release/apitest-setup-<version>.exe
+npm run test:installed -w @apitest/desktop   # install it silently, smoke-test the installed app, uninstall
 ```
+
+**Installing on Windows 10/11.** Run `apitest-setup-<version>.exe`. It asks whether to install for you only (no admin rights needed) or for everyone, and where; it adds Start menu and desktop shortcuts and an entry in Apps → Installed apps for uninstalling. Uninstalling never touches your collections or settings. The installer is not code-signed yet, so Windows SmartScreen may warn the first time: choose **More info → Run anyway**.
+
+**First run.** The welcome screen opens a collection folder, imports one, or creates the **sample collection** (a short tour against httpbin.org; `apitest init <dir> --sample` writes the same one). Collections you opened before are listed under **Recent**. Until you hide it, a **Getting started** checklist (pick an environment, send, save, run) ticks itself off as you go.
 
 Open a collection folder (or an empty folder to start a new one), pick an environment, and send requests. Requests open in tabs; each tab keeps its own edits and last response. Drag requests and folders in the sidebar to move them. The theme follows your system, or pick light or dark in the top bar.
 
@@ -226,6 +231,7 @@ apitest run ./my-api -e mtls --cert client.pfx --cert-passphrase "$PFX_PASS"
 apitest run ./my-api -e local --persist-vars              # keep what scripts set with at.environment.set
 
 apitest init ./my-api
+apitest init ./tour --sample                              # the sample collection (calls httpbin.org)
 apitest import-curl "curl -X POST https://x.io/a -d '{\"a\":1}'" -o ./my-api/new.yaml
 
 apitest import my-api.postman_collection.json staging.postman_environment.json -o ./my-api
@@ -252,11 +258,13 @@ In the desktop app, **Import / Export ▾ → Export collection…** (or right-c
 | Source | What you get |
 | --- | --- |
 | **apitest bundle** (`.apitest.json`, from Export) | The collection exactly as exported: same files, ids, examples and environments. |
-| **Postman collection v2.1 / v2.0** (Postman's "Export → Collection v2.1") | Folders, requests, headers, query and path variables, every body mode (raw, form, form-data, GraphQL), collection variables and auth. Folder-level auth is copied onto the requests that inherit it. Common test-script lines become assertions and extracts, for example `pm.response.to.have.status(201)`, `pm.expect(pm.response.code).to.be.oneOf([...])`, `pm.expect(jsonData.name).to.eql("Ram")` and `pm.environment.set("token", jsonData.token)`. |
+| **Postman collection v2.1 / v2.0** (Postman's "Export → Collection v2.1") | Folders (with their descriptions), requests, headers, query and path variables, every body mode (raw, form, form-data, GraphQL), collection variables, auth (folder auth stays on the folder) and **saved responses, which become saved examples**. OAuth 2.0 with client credentials or authorization code (with or without PKCE) becomes OAuth 2.0 auth. Common test-script lines become assertions and extracts, for example `pm.response.to.have.status(201)`, `pm.expect(pm.response.code).to.be.oneOf([...])`, `pm.expect(jsonData.name).to.eql("Ram")` and `pm.environment.set("token", jsonData.token)`. Scripts that can't be converted completely (and all pre-request, folder and collection scripts) are **kept, commented out**, marked "Imported from Postman: review", so nothing is lost and nothing breaks a run. |
 | **Postman environment** | An environment file. Variables of type `secret` stay secret. |
-| **OpenAPI 3.0 / 3.1, Swagger 2.0** (JSON or YAML) | One request per operation, in folders by tag (or by path segment when the spec has no tags). Path parameters become `{{variables}}`, request bodies come from the spec's examples or are generated from the schema, the first 2xx response becomes a status assertion, security schemes become auth, and each server in a multi-server spec becomes an environment. |
+| **OpenAPI 3.0 / 3.1, Swagger 2.0** (JSON or YAML) | One request per operation, in folders by tag (or by path segment when the spec has no tags). Path parameters become `{{variables}}`, request bodies come from the spec's examples or are generated from the schema, the first 2xx response becomes a status assertion, **response examples become saved examples**, security schemes become auth (OAuth 2.0 client credentials and authorization code flows included), and each server in a multi-server spec becomes an environment. |
 
-Anything that can't be converted exactly is listed after the import: JavaScript that doesn't match a known pattern, pre-request scripts, OAuth flows (converted to a bearer token you set yourself), digest and AWS auth, binary bodies, and Postman dynamic variables other than `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}` and `{{$randomInt}}`.
+Anything that can't be converted exactly is listed after the import: JavaScript that doesn't match a known pattern, OAuth implicit and password flows (converted to a bearer token you set yourself), digest and AWS auth, binary bodies, and Postman dynamic variables other than `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}` and `{{$randomInt}}`.
+
+**Importing again.** Every imported request and folder remembers where it came from (`importedFrom:` in its YAML, e.g. `postman:<item id>` or `openapi:<operationId>`). Import a newer export of the same source with `apitest import <file> -o <collection> --update`, or in the app pick the file while the collection is open and choose **Update**. Matching requests are updated in place (same files and ids); whatever the source doesn't set, such as assertions or scripts you added, is kept. New requests, folders, examples and collection variables are added. Nothing is deleted: items no longer in the source are listed so you can remove them yourself.
 
 Tested with the Petstore examples (Swagger 2 and OpenAPI 3), the GitHub REST API (1281 operations) and Stripe (612 operations).
 
@@ -271,10 +279,21 @@ Tested with the Petstore examples (Swagger 2 and OpenAPI 3), the GitHub REST API
   with: { report_paths: reports/junit.xml }
 ```
 
+## Sync server (shared workspaces, self-hosted)
+
+`apps/server` is the server for shared workspaces: accounts (email and password, optionally Google, Microsoft or any OpenID Connect provider), workspaces with owners, editors and viewers, invitations, collections stored item by item, and live change events over WebSocket. Each team runs its own (`deploy/docker-compose.yml`: server, PostgreSQL and Caddy for HTTPS). **Secrets and local values never leave your machine.** See [deploy/README.md](deploy/README.md) for setup and the API.
+
+```bash
+npm run build
+APITEST_PGLITE_DIR=./server-data npm run server:start   # try it locally: embedded database, no PostgreSQL needed
+```
+
+The desktop app connects to it in the next milestone (M11). Today the API and core's `SyncClient` upload and download collections.
+
 ## Roadmap
 
 See [MVP.md](MVP.md) for the milestones.
 
-- **Done:** core engine and CLI; desktop app; Postman, OpenAPI and Swagger import; apitest bundle export; ids and shared/local variables (M1); tabs and shortcuts (M2); variable highlighting and globals (M3); saved examples and binary responses (M4); OAuth 2.0, cookies, proxy, TLS and client certificates, code snippets (M5); sandboxed JavaScript scripts with a console (M6); data-driven runs, iterations, retries and HTML reports (M7).
-- **Next:** importer and installer polish (M8), git integration (M9), shared workspaces on a self-hosted server (M10–M12).
+- **Done:** core engine and CLI; desktop app; Postman, OpenAPI and Swagger import; apitest bundle export; ids and shared/local variables (M1); tabs and shortcuts (M2); variable highlighting and globals (M3); saved examples and binary responses (M4); OAuth 2.0, cookies, proxy, TLS and client certificates, code snippets (M5); sandboxed JavaScript scripts with a console (M6); data-driven runs, iterations, retries and HTML reports (M7); import of saved responses and re-import updates, Windows installer, first-run onboarding (M8); the self-hosted sync server (M10).
+- **Next:** the app on shared workspaces with live updates (M11), presence and shared run history (M12), git integration (M9).
 - **v2:** GraphQL, WebSocket, gRPC, contract tests, mock server, OS keychain for secrets.

@@ -1,5 +1,6 @@
-import type { Assertion, Auth, Body, EnvironmentInput, HttpMethod, RequestDef } from '../types.js';
-import { isObject, str, truncateName, Warnings, type ImportedCollection, type ImportedItem } from './common.js';
+import { STATUS_CODES } from 'node:http';
+import type { Assertion, Auth, Body, EnvironmentInput, HttpMethod, OAuth2Auth, RequestDef } from '../types.js';
+import { isObject, str, truncateName, Warnings, type ImportedCollection, type ImportedExample, type ImportedItem } from './common.js';
 
 /*
  * OpenAPI 3.0 / 3.1 and Swagger 2.0.
@@ -90,8 +91,10 @@ export function parseOpenApi(doc: Obj, warn: Warnings): OpenApiImport {
         if (JSON.stringify(auth ?? null) !== globalKey) def.auth = auth ?? { type: 'none' };
       }
 
+      def.importedFrom = `openapi:${op.operationId ? str(op.operationId) : `${method} ${p}`}`;
       const tag = Array.isArray(op.tags) && op.tags.length ? str(op.tags[0]) : '';
-      const item: ImportedItem = { kind: 'request', request: def };
+      const examples = responseExamples(op.responses, spec, isSwagger2);
+      const item: ImportedItem = examples.length ? { kind: 'request', request: def, examples } : { kind: 'request', request: def };
       if (tag) {
         if (!folders.has(tag)) folders.set(tag, []);
         folders.get(tag)!.push(item);
@@ -116,7 +119,7 @@ export function parseOpenApi(doc: Obj, warn: Warnings): OpenApiImport {
 
   const items: ImportedItem[] = [];
   for (const [tag, list] of folders) {
-    if (list.length) items.push({ kind: 'folder', name: truncateName(tag), items: list });
+    if (list.length) items.push({ kind: 'folder', name: truncateName(tag), importedFrom: `openapi:tag:${tag}`, items: list });
   }
   items.push(...loose);
 
@@ -172,9 +175,34 @@ function convertScheme(name: string, s: unknown, warn: Warnings, needed: Set<str
     needed.add('apiKey');
     return { type: 'apikey', key: str(s.name), value: '{{apiKey}}', in: s.in === 'query' ? 'query' : 'header' };
   }
+  if (type === 'oauth2') {
+    // OpenAPI 3: flows.clientCredentials / flows.authorizationCode; Swagger 2: flow "application" / "accessCode".
+    const flows = isObject(s.flows) ? (s.flows as Obj) : {};
+    const cc = isObject(flows.clientCredentials) ? (flows.clientCredentials as Obj) : s.flow === 'application' ? s : undefined;
+    const ac = isObject(flows.authorizationCode) ? (flows.authorizationCode as Obj) : s.flow === 'accessCode' ? s : undefined;
+    const flow = cc ?? ac;
+    if (flow && flow.tokenUrl) {
+      const abs = (u: unknown) => (/^[a-z][a-z0-9+.-]*:\/\//i.test(str(u)) ? str(u) : `{{baseUrl}}${str(u).startsWith('/') ? '' : '/'}${str(u)}`);
+      const scopes = isObject(flow.scopes) ? Object.keys(flow.scopes) : [];
+      const out: OAuth2Auth = {
+        type: 'oauth2',
+        grant: cc ? 'client_credentials' : 'authorization_code',
+        tokenUrl: abs(flow.tokenUrl),
+        clientId: '{{clientId}}',
+        clientSecret: '{{clientSecret}}',
+      };
+      if (scopes.length) out.scope = scopes.join(' ');
+      if (!cc) out.authUrl = abs(flow.authorizationUrl);
+      needed.add('clientId').add('clientSecret');
+      return out;
+    }
+  }
   if (type === 'oauth2' || type === 'openIdConnect') {
     needed.add('token');
-    warn.add(`"${name}" (${type}) was converted to a bearer token. Get a token yourself and set {{token}}; the OAuth flow is not supported yet.`);
+    const flowNames = isObject(s.flows) ? Object.keys(s.flows).join(', ') : str(s.flow);
+    warn.add(
+      `"${name}" (${type}${flowNames ? `, ${flowNames}` : ''}) was converted to a bearer token: only the client credentials and authorization code flows are supported. Get a token yourself and set {{token}}.`,
+    );
     return { type: 'bearer', token: '{{token}}' };
   }
   warn.add(`Security scheme "${name}" (${type} ${scheme}) is not supported and was skipped.`);
@@ -256,6 +284,55 @@ function paramExample(prm: Obj, spec: Spec): unknown {
     if (Array.isArray(schema.enum) && schema.enum.length) return schema.enum[0];
   }
   return undefined;
+}
+
+/**
+ * Response examples given in the spec become saved examples, named
+ * "<status> <example name or description>". Schemas alone don't: a generated
+ * body would only be a guess. `default` and `2XX` ranges have no status, so
+ * they are skipped.
+ */
+function responseExamples(responses: unknown, spec: Spec, isSwagger2: boolean): ImportedExample[] {
+  if (!isObject(responses)) return [];
+  const out: ImportedExample[] = [];
+  const names = new Set<string>();
+  const add = (status: number, label: string, contentType: string, value: unknown) => {
+    let name = truncateName(`${status} ${label}`.trim(), 80);
+    for (let i = 2; names.has(name); i++) name = `${truncateName(`${status} ${label}`.trim(), 76)} ${i}`;
+    names.add(name);
+    const body = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    out.push({
+      name,
+      response: { status, statusText: STATUS_CODES[status] ?? '', headers: { 'Content-Type': contentType }, ...(body ? { body } : {}) },
+    });
+  };
+  for (const [code, raw] of Object.entries(responses)) {
+    if (!/^\d{3}$/.test(code)) continue;
+    const status = Number(code);
+    const r = spec.deref(raw);
+    if (!isObject(r)) continue;
+    const firstLine = str(r.description).split(/\r?\n/)[0].trim();
+    const description = firstLine ? truncateName(firstLine, 60) : '';
+    if (isSwagger2) {
+      // Swagger 2: examples: { "application/json": <value> }
+      if (isObject(r.examples)) for (const [mime, value] of Object.entries(r.examples)) add(status, description, mime, value);
+      continue;
+    }
+    if (!isObject(r.content)) continue;
+    for (const [mime, mediaRaw] of Object.entries(r.content as Obj)) {
+      const media = spec.deref(mediaRaw);
+      if (!isObject(media)) continue;
+      if (media.example !== undefined) add(status, description, mime, media.example);
+      if (isObject(media.examples)) {
+        for (const [exName, exRaw] of Object.entries(media.examples)) {
+          const ex = spec.deref(exRaw);
+          // externalValue points at another file, which an import can't follow.
+          if (isObject(ex) && ex.value !== undefined) add(status, str(ex.summary) || exName, mime, ex.value);
+        }
+      }
+    }
+  }
+  return out;
 }
 
 function statusAssertions(responses: unknown): Assertion[] {

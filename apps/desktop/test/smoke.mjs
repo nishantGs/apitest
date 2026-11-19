@@ -32,11 +32,13 @@ await writeFile(envFile, (await readFile(envFile, 'utf8')).replace('http://local
 await mkdir(userData, { recursive: true });
 await writeFile(path.join(userData, 'settings.json'), JSON.stringify({ lastCollection: root }));
 
+// APITEST_EXE=<path to apitest.exe> tests an installed app instead of the build in out/ (test/installed.mjs).
+const installedExe = process.env.APITEST_EXE;
 const app = await electron.launch({
-  args: [appDir],
-  cwd: appDir,
+  ...(installedExe ? { executablePath: installedExe, args: [] } : { args: [appDir], cwd: appDir }),
   env: { ...process.env, APITEST_USER_DATA: userData, ELECTRON_RENDERER_URL: '' },
 });
+if (installedExe) console.log(`Testing the installed app: ${installedExe}`);
 
 let step = 0;
 async function check(name, fn) {
@@ -63,6 +65,14 @@ try {
 
   await check('environment picker lists local', async () => {
     await ui('.env-select').selectOption('local');
+  });
+
+  await check('getting started checklist shows where requests open', async () => {
+    const gs = ui('.getting-started');
+    await gs.waitFor();
+    // An environment is selected already; sending, saving and running come later in this test.
+    assert.match(await gs.textContent(), /1 of 4 done/);
+    assert.equal(await gs.locator('li.done .step-title').textContent(), 'Pick an environment');
   });
 
   await check('send login, assertions pass, token extracted', async () => {
@@ -131,6 +141,9 @@ try {
       await ui('.run-list li.pass', { hasText: name }).waitFor();
     }
     assert.match(text, /Requests: \d+\/\d+ passed/);
+    // Sending, saving and running ticked off the Getting started steps.
+    const settings = JSON.parse(await readFile(path.join(userData, 'settings.json'), 'utf8'));
+    assert.deepEqual(settings.onboarding, { environment: true, sent: true, saved: true, ran: true });
   });
 
   await check('history records sends with secrets masked', async () => {
@@ -930,12 +943,31 @@ scripts:
     await ui('button', { hasText: 'Import / Export ▾' }).click();
     await ui('.dropdown button', { hasText: 'Postman, OpenAPI or Swagger file' }).click();
     await ui('.modal', { hasText: 'Postman collection v2.1' }).waitFor();
-    await ui('.import-summary', { hasText: '5 requests in 1 folder' }).waitFor();
+    await ui('.import-summary', { hasText: '5 requests in 1 folder, 1 saved example' }).waitFor();
+    // The open collection was not imported from this file: no "Update" choice.
+    assert.equal(await ui('.import-mode').count(), 0);
     assert.equal(await ui('.dest-path').textContent(), tmp, 'defaults to the folder next to the open collection');
     await ui('.modal button.primary', { hasText: 'Create collection' }).click();
     await ui('.collection-name', { hasText: 'Demo API (Postman)' }).waitFor();
     assert.ok(existsSync(path.join(tmp, 'demo-api-postman', '02-users', '01-create-user.yaml')));
     assert.equal(await ui('.tree-row.request').count(), 5);
+    // The Postman saved response became an example under "Get user".
+    assert.ok(existsSync(path.join(tmp, 'demo-api-postman', '02-users', '02-get-user.examples', 'user-found.yaml')));
+  });
+
+  await check('importing the same file again updates the open collection', async () => {
+    // A change of your own that the update must keep.
+    const getUser = path.join(tmp, 'demo-api-postman', '02-users', '02-get-user.yaml');
+    await writeFile(getUser, (await readFile(getUser, 'utf8')) + 'timeoutMs: 4321\n');
+    await pickFiles([path.join(importDir, 'demo-api.postman_collection.json')]);
+    await ui('button', { hasText: 'Import / Export ▾' }).click();
+    await ui('.dropdown button', { hasText: 'Postman, OpenAPI or Swagger file' }).click();
+    await ui('.import-mode').waitFor();
+    assert.ok(await ui('.import-mode input[type="radio"]').first().isChecked(), 'Update is the default');
+    await ui('.modal button.primary', { hasText: 'Update collection' }).click();
+    await ui('.toast', { hasText: 'Updated: 0 requests updated, 0 requests added' }).waitFor();
+    assert.equal(await ui('.tree-row.request').count(), 5, 'nothing duplicated');
+    assert.match(await readFile(getUser, 'utf8'), /timeoutMs: 4321/);
   });
 
   await check('import a Postman environment into the open collection', async () => {
@@ -975,6 +1007,39 @@ scripts:
     await ui('button', { hasText: 'Import / Export ▾' }).click();
     await ui('.dropdown button', { hasText: 'Postman, OpenAPI or Swagger file' }).click();
     await ui('.toast.error', { hasText: 'not-an-export.json: Unrecognized file' }).waitFor();
+  });
+
+  // ---------- M8: first run ----------
+  await check('first run: welcome screen, sample collection, getting started', async () => {
+    // A second app with fresh settings, like a new install.
+    const freshData = path.join(tmp, 'fresh-user-data');
+    await mkdir(freshData, { recursive: true });
+    const app2 = await electron.launch({
+      ...(installedExe ? { executablePath: installedExe, args: [] } : { args: [appDir], cwd: appDir }),
+      env: { ...process.env, APITEST_USER_DATA: freshData, ELECTRON_RENDERER_URL: '' },
+    });
+    try {
+      const page2 = await app2.firstWindow();
+      await page2.locator('.welcome-card', { hasText: 'Try the sample collection' }).waitFor();
+      assert.equal(await page2.locator('.welcome-recent').count(), 0, 'nothing recent on a new install');
+      await app2.evaluate(({ dialog }, f) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] });
+      }, tmp);
+      await page2.locator('.welcome-card', { hasText: 'Try the sample collection' }).click();
+      await page2.locator('.collection-name', { hasText: 'Sample API' }).waitFor();
+      assert.ok(existsSync(path.join(tmp, 'apitest-sample', 'collection.yaml')));
+      assert.equal(await page2.locator('.env-select').inputValue() !== '', true, 'the httpbin environment is selected');
+      const gs = page2.locator('.getting-started');
+      await gs.waitFor();
+      assert.match(await gs.textContent(), /1 of 4 done/);
+      await gs.locator('button[aria-label="Hide getting started"]').click();
+      await gs.waitFor({ state: 'detached' });
+      const settings = JSON.parse(await readFile(path.join(freshData, 'settings.json'), 'utf8'));
+      assert.equal(settings.onboarding.dismissed, true);
+      assert.deepEqual(settings.recentCollections, [path.join(tmp, 'apitest-sample')]);
+    } finally {
+      await Promise.race([app2.close().catch(() => undefined), new Promise((r) => setTimeout(r, 5000))]);
+    }
   });
 
   console.log('\nSmoke test passed.');

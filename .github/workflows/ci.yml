@@ -21,3 +21,12 @@ jobs:
       # Electron needs a display; the Windows runner has one.
       - if: runner.os == 'Windows'
         run: node apps/desktop/test/smoke.mjs
+      # The sync server's Docker image builds and answers /api/health (embedded database).
+      - if: runner.os == 'Linux'
+        name: Server Docker image
+        run: |
+          docker build -f apps/server/Dockerfile -t apitest-server .
+          docker run -d --name apitest-server -p 3000:3000 apitest-server
+          for i in $(seq 1 40); do curl -sf http://localhost:3000/api/health && exit 0; sleep 1; done
+          docker logs apitest-server
+          exit 1

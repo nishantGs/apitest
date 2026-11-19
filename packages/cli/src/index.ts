@@ -11,6 +11,8 @@ import {
   IMPORT_FORMATS_HELP,
   parseImport,
   writeImportedCollection,
+  updateImportedCollection,
+  writeSampleCollection,
   type ImportResult,
   findEnvironment,
   loadCollection,
@@ -60,7 +62,7 @@ const HELP = `apitest ${VERSION} - run API test collections
 
 Usage:
   apitest run <collection-dir> [options]
-  apitest init <dir> [--name <name>]
+  apitest init <dir> [--name <name>] [--sample]
   apitest import <file>... [-o <dir>]
   apitest import-curl "<curl command>" [-o <file.yaml>] [--name <name>]
 
@@ -102,6 +104,10 @@ OpenAPI 3.x / Swagger 2.0 file (JSON or YAML) into a new collection folder.
 Put environment files after the collection to include them. With only
 environment files, -o must point at an existing collection.
   -o, --out <dir>         Folder to create (default: ./<collection-name>)
+  -u, --update            Import into the collection at -o that the same file was
+                          imported into before: matching requests are updated
+                          (your assertions and scripts are kept), new ones are
+                          added, nothing is deleted
 
 Exit codes: 0 all passed, 1 test failures, 2 usage or config error
 
@@ -440,10 +446,20 @@ async function cmdInit(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { name: { type: 'string' }, 'no-color': { type: 'boolean' } },
+    options: { name: { type: 'string' }, sample: { type: 'boolean' }, 'no-color': { type: 'boolean' } },
   });
   const dir = positionals[0];
-  if (!dir) throw new UsageError('Usage: apitest init <dir> [--name <name>]');
+  if (!dir) throw new UsageError('Usage: apitest init <dir> [--name <name>] [--sample]');
+  if (values.sample) {
+    try {
+      await writeSampleCollection(dir);
+    } catch (err) {
+      throw new UsageError((err as Error).message);
+    }
+    console.log(`Created the sample collection in ${dir} (it calls https://httpbin.org)`);
+    console.log(`Run it with: apitest run ${dir} --env httpbin`);
+    return 0;
+  }
   const name = values.name ?? path.basename(path.resolve(dir));
   await createCollection(dir, name);
   await saveEnvironment(path.resolve(dir), {
@@ -473,9 +489,9 @@ async function cmdImport(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { out: { type: 'string', short: 'o' }, 'no-color': { type: 'boolean' } },
+    options: { out: { type: 'string', short: 'o' }, update: { type: 'boolean', short: 'u' }, 'no-color': { type: 'boolean' } },
   });
-  if (!positionals.length) throw new UsageError(`Usage: apitest import <file>... [-o <dir>]. Supported: ${IMPORT_FORMATS_HELP}.`);
+  if (!positionals.length) throw new UsageError(`Usage: apitest import <file>... [-o <dir>] [--update]. Supported: ${IMPORT_FORMATS_HELP}.`);
 
   const parsed: { file: string; result: ImportResult }[] = [];
   for (const file of positionals) {
@@ -492,7 +508,32 @@ async function cmdImport(args: string[]): Promise<number> {
   for (const p of parsed) console.log(`${c.dim('Read')} ${p.file} ${c.dim(`(${p.result.formatLabel})`)}`);
 
   const imported = withCollection[0]?.result.collection;
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
   let root: string;
+  if (values.update) {
+    if (!imported) throw new UsageError('--update needs a collection file (Postman collection or OpenAPI/Swagger).');
+    const out = values.out ?? '.';
+    let res;
+    try {
+      res = await updateImportedCollection(out, imported, environments);
+    } catch (err) {
+      throw new UsageError((err as Error).message);
+    }
+    const parts = [
+      `${plural(res.updated.requests, 'request')} updated`,
+      `${plural(res.requests, 'request')} and ${plural(res.folders, 'folder')} added`,
+      `${plural(res.examples, 'example')} added`,
+    ];
+    if (res.environments.length) parts.push(`environments added: ${res.environments.join(', ')}`);
+    console.log(`${c.green(TICK)} Updated "${imported.name}" in ${out}: ${parts.join(', ')}`);
+    if (res.notInSource.length) {
+      console.log(`  ${c.yellow('!')} No longer in the source (left as they are, delete them if you like):`);
+      for (const p of res.notInSource) console.log(`      ${p}`);
+    }
+    if (res.skippedEnvironments.length) console.log(`  ${c.yellow('!')} Environments already there, not changed: ${res.skippedEnvironments.join(', ')}`);
+    for (const w of res.warnings) console.log(`  ${c.yellow('!')} ${w}`);
+    return 0;
+  }
   if (imported) {
     const out = values.out ?? slugify(imported.name);
     let res;
@@ -503,8 +544,8 @@ async function cmdImport(args: string[]): Promise<number> {
     }
     root = res.root;
     const envs = res.environments.length ? `, environments: ${res.environments.join(', ')}` : '';
-    const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-    console.log(`${c.green(TICK)} Created "${imported.name}" in ${out}: ${plural(res.requests, 'request')}, ${plural(res.folders, 'folder')}${envs}`);
+    const examples = res.examples ? `, ${plural(res.examples, 'example')}` : '';
+    console.log(`${c.green(TICK)} Created "${imported.name}" in ${out}: ${plural(res.requests, 'request')}, ${plural(res.folders, 'folder')}${examples}${envs}`);
     for (const w of res.warnings) console.log(`  ${c.yellow('!')} ${w}`);
   } else {
     const out = values.out ?? '.';

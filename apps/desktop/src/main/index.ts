@@ -17,6 +17,8 @@ function createWindow(): void {
     title: 'apitest',
     backgroundColor: '#1b1d23',
     autoHideMenuBar: true,
+    // The installed app takes its icon from the .exe; in development, use the same picture.
+    ...(app.isPackaged ? {} : { icon: path.join(import.meta.dirname, '../../build/icon.png') }),
     webPreferences: {
       preload: path.join(import.meta.dirname, '../preload/index.cjs'),
       contextIsolation: true,

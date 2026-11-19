@@ -38,6 +38,9 @@ import {
   toJsonReport,
   toJUnit,
   writeImportedCollection,
+  updateImportedCollection,
+  writeSampleCollection,
+  type ImportedItem,
   type Collection,
   type CollectionItem,
   type EnvironmentInput,
@@ -80,6 +83,8 @@ import {
   type FileKind,
   type ImportPreview,
   type ImportTarget,
+  type ImportOutcome,
+  type OnboardingState,
   type ItemSettings,
   type OAuthArgs,
   type OpenResult,
@@ -323,7 +328,39 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     const s = await getSettings();
     if (s.lastCollection && existsSync(s.lastCollection)) allowRoot(s.lastCollection);
     else delete s.lastCollection;
+    // Folders the user opened before, still there: the welcome screen may open them.
+    s.recentCollections = (s.recentCollections ?? []).filter((r) => existsSync(path.join(r, 'collection.yaml')));
+    for (const r of s.recentCollections) allowRoot(r);
     return s;
+  });
+
+  handle(IPC.collectionCreateSample, async () => {
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Create the sample collection inside this folder',
+      defaultPath: app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const win = getWindow();
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || !res.filePaths[0]) return null;
+    // A new folder inside the chosen one, never an existing folder.
+    let dir = path.join(res.filePaths[0], 'apitest-sample');
+    for (let i = 2; existsSync(dir); i++) dir = path.join(res.filePaths[0], `apitest-sample-${i}`);
+    await writeSampleCollection(dir);
+    return allowRoot(dir);
+  });
+
+  handle(IPC.recentRemove, async (_e, root: string) => {
+    const s = await getSettings();
+    await updateSettings({ recentCollections: (s.recentCollections ?? []).filter((r) => r !== root) });
+  });
+
+  handle(IPC.onboardingUpdate, async (_e, patch: OnboardingState) => {
+    const s = await getSettings();
+    const clean = Object.fromEntries(
+      (['environment', 'sent', 'saved', 'ran', 'dismissed'] as const).filter((k) => typeof patch?.[k] === 'boolean').map((k) => [k, patch[k]]),
+    );
+    await updateSettings({ onboarding: { ...s.onboarding, ...clean } });
   });
 
   handle(IPC.collectionOpen, async (): Promise<OpenResult | null> => {
@@ -347,7 +384,8 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     const r = checkRoot(root);
     const win = BrowserWindow.fromWebContents(e.sender) ?? undefined;
     const col = await (await storeFor(r, win)).reload();
-    await updateSettings({ lastCollection: r });
+    const recent = (await getSettings()).recentCollections ?? [];
+    await updateSettings({ lastCollection: r, recentCollections: [r, ...recent.filter((x) => x !== r)].slice(0, 8) });
     return col;
   });
 
@@ -809,7 +847,7 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
 
   handle(IPC.curlImport, async (_e, command: string) => parseCurl(command));
 
-  handle(IPC.importPick, async (): Promise<ImportPreview | null> => {
+  handle(IPC.importPick, async (_e, openRoot?: string): Promise<ImportPreview | null> => {
     const opts: Electron.OpenDialogOptions = {
       title: 'Import Postman, OpenAPI or Swagger files',
       properties: ['openFile', 'multiSelections'],
@@ -843,7 +881,31 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     pendingImports.set(id, results);
     const col = collections[0]?.collection;
     const bundle = collections[0]?.bundle ? summarizeBundle(collections[0].bundle) : undefined;
+
+    // Was this file imported into the open collection before? Then it can update it in place.
+    let matchesOpen = 0;
+    if (col && openRoot) {
+      const open = await getCollection(checkRoot(openRoot));
+      const known = new Set<string>();
+      const walkOpen = (items: CollectionItem[]) => {
+        for (const it of items) {
+          const source = it.kind === 'folder' ? it.importedFrom : it.request.importedFrom;
+          if (source) known.add(source);
+          if (it.kind === 'folder') walkOpen(it.items);
+        }
+      };
+      walkOpen(open.items);
+      const walkImported = (items: ImportedItem[]) => {
+        for (const it of items) {
+          const source = it.kind === 'folder' ? it.importedFrom : it.request.importedFrom;
+          if (source && known.has(source)) matchesOpen++;
+          if (it.kind === 'folder') walkImported(it.items);
+        }
+      };
+      walkImported(col.items);
+    }
     return {
+      matchesOpen,
       id,
       files: res.filePaths.map((f, i) => ({ name: path.basename(f), format: results[i].formatLabel })),
       collection: bundle
@@ -871,12 +933,26 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     return dir;
   });
 
-  handle(IPC.importCommit, async (_e, id: string, target: ImportTarget) => {
+  handle(IPC.importCommit, async (_e, id: string, target: ImportTarget): Promise<ImportOutcome> => {
     const results = pendingImports.get(id);
     if (!results) throw new Error('This import has expired. Pick the files again.');
     const environments = results.flatMap((r) => r.environments);
     const imported = results.find((r) => r.collection)?.collection;
     const bundle = results.find((r) => r.bundle)?.bundle;
+
+    if (target.kind === 'update') {
+      if (!imported) throw new Error('Only a Postman collection or an OpenAPI/Swagger file can update a collection.');
+      const root = checkRoot(target.root);
+      const res = await updateImportedCollection(root, imported, environments);
+      pendingImports.delete(id);
+      await stores.get(root)?.reload();
+      const n = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
+      const parts = [`${n(res.updated.requests, 'request')} updated`, `${n(res.requests, 'request')} added`];
+      if (res.folders) parts.push(`${n(res.folders, 'folder')} added`);
+      if (res.examples) parts.push(`${n(res.examples, 'example')} added`);
+      if (res.environments.length) parts.push(`environments added: ${res.environments.join(', ')}`);
+      return { root, skipped: res.warnings, message: `Updated: ${parts.join(', ')}`, notInSource: res.notInSource };
+    }
 
     if (target.kind === 'environments') {
       if (imported || bundle) throw new Error('These files contain a collection; import it as a new collection.');

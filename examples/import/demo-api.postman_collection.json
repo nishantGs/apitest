@@ -104,7 +104,21 @@
               "variable": [{ "key": "id", "value": "{{userId}}" }]
             }
           },
-          "response": []
+          "response": [
+            {
+              "name": "User found",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": { "raw": "{{baseUrl}}/users/1", "host": ["{{baseUrl}}"], "path": ["users", "1"] }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 1,\n  \"name\": \"Ram\",\n  \"email\": \"ram@example.com\"\n}"
+            }
+          ]
         },
         {
           "name": "List users",

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Collection, CollectionItem, FolderItem, RequestDef, RequestItem, RequestResult, Variable } from '@apitest/core';
-import type { HistoryEntry, ImportPreview } from '@shared/ipc';
+import type { HistoryEntry, ImportOutcome, ImportPreview, ImportTarget, OnboardingState } from '@shared/ipc';
 import { Sidebar, type TreeAction } from './components/Sidebar';
 import { RequestEditor } from './components/RequestEditor';
 import { ResponseViewer } from './components/ResponseViewer';
@@ -18,6 +18,7 @@ import { PromptDialog, type PromptState } from './components/Modal';
 import { SnippetDialog } from './components/SnippetDialog';
 import { CookiesDialog } from './components/CookiesDialog';
 import { SettingsDialog } from './components/SettingsDialog';
+import { GettingStarted } from './components/GettingStarted';
 import { FolderPage } from './components/FolderPage';
 import {
   api,
@@ -82,6 +83,22 @@ export function App() {
   const [view, setView] = useState<View>('request');
   const [runFolder, setRunFolder] = useState<{ folder: string; nonce: number } | null>(null);
   const [historyKey, setHistoryKey] = useState(0);
+  // First run: recent collections on the welcome screen, and the Getting started checklist.
+  const [recent, setRecent] = useState<string[]>([]);
+  const [onboarding, setOnboarding] = useState<OnboardingState | null>(null);
+  const onboardingRef = useRef<OnboardingState>({});
+  /** Ticks off a Getting started step (once; saved in settings.json). */
+  const markStep = useCallback((step: Exclude<keyof OnboardingState, 'dismissed'>) => {
+    if (onboardingRef.current[step]) return;
+    onboardingRef.current = { ...onboardingRef.current, [step]: true };
+    setOnboarding(onboardingRef.current);
+    void api.updateOnboarding({ [step]: true }).catch(() => undefined);
+  }, []);
+  const dismissOnboarding = () => {
+    onboardingRef.current = { ...onboardingRef.current, dismissed: true };
+    setOnboarding(onboardingRef.current);
+    void api.updateOnboarding({ dismissed: true }).catch(() => undefined);
+  };
   const [modal, setModal] = useState<'env' | 'curl' | 'quick' | 'cookies' | 'settings' | null>(null);
   const [snippetFor, setSnippetFor] = useState<SnippetState | null>(null);
   const [moving, setMoving] = useState<MoveState | null>(null);
@@ -260,6 +277,7 @@ export function App() {
       try {
         const col = await api.loadCollection(root);
         setCollection(col);
+        setRecent((r) => [col.root, ...r.filter((x) => x !== col.root)].slice(0, 8));
         const activeEnv = col.local.activeEnvironment;
         setEnvId(col.environments.some((e) => e.id === activeEnv) ? activeEnv : col.environments[0]?.id);
         if (rootRef.current !== col.root) {
@@ -297,6 +315,9 @@ export function App() {
 
   useEffect(() => {
     void api.getSettings().then(async (s) => {
+      setRecent(s.recentCollections ?? []);
+      onboardingRef.current = s.onboarding ?? {};
+      setOnboarding(onboardingRef.current);
       if (s.lastCollection) await loadCollection(s.lastCollection);
       setStartupDone(true);
     });
@@ -331,8 +352,36 @@ export function App() {
     await loadCollection(res.root);
   };
 
+  const openRecent = async (root: string) => {
+    if (!confirmDiscardAll()) return;
+    setView('request');
+    if (!(await loadCollection(root))) {
+      // Gone or broken: forget it.
+      setRecent((r) => r.filter((x) => x !== root));
+      void api.removeRecent(root).catch(() => undefined);
+    }
+  };
+
+  const forgetRecent = (root: string) => {
+    setRecent((r) => r.filter((x) => x !== root));
+    void api.removeRecent(root).catch(() => undefined);
+  };
+
+  const createSample = async () => {
+    if (!confirmDiscardAll()) return;
+    try {
+      const root = await api.createSampleCollection();
+      if (!root) return;
+      setView('request');
+      if (await loadCollection(root)) notify('Sample collection created. Pick the httpbin environment and send a request.');
+    } catch (err) {
+      notify(errorMessage(err), true);
+    }
+  };
+
   const changeEnv = (id?: string) => {
     setEnvId(id);
+    if (id) markStep('environment');
     if (collection) api.setLocalState(collection.root, { activeEnvironment: id ?? null }).catch((err) => notify(errorMessage(err), true));
   };
 
@@ -367,11 +416,12 @@ export function App() {
           }
         }
         notify('Saved');
+        markStep('saved');
       } catch (err) {
         notify(errorMessage(err), true);
       }
     },
-    [collection, notify, updateTab],
+    [collection, notify, updateTab, markStep],
   );
 
   /** Saves a folder or collection page: the shared file, then this machine's local values. */
@@ -418,6 +468,7 @@ export function App() {
       try {
         const result = await api.sendRequest({ root: collection.root, def, path: tab.path, requestId: tab.requestId, environment: envId });
         updateTab(tab.key, (t) => ({ ...t, result, sending: false, fromCache: false }));
+        markStep('sent');
       } catch (err) {
         updateTab(tab.key, (t) => ({ ...t, result: null, sendError: errorMessage(err), sending: false }));
       } finally {
@@ -427,7 +478,7 @@ export function App() {
         void api.getGlobals().then(setGlobals).catch(() => undefined);
       }
     },
-    [collection, envId, updateTab, refreshSession],
+    [collection, envId, updateTab, refreshSession, markStep],
   );
 
   const newRequestIn = async (folder: string) => {
@@ -561,9 +612,11 @@ export function App() {
   useEffect(
     () =>
       api.onRunEvent((e) => {
-        if (e.type === 'done') void api.getGlobals().then(setGlobals).catch(() => undefined);
+        if (e.type !== 'done') return;
+        void api.getGlobals().then(setGlobals).catch(() => undefined);
+        markStep('ran');
       }),
-    [],
+    [markStep],
   );
 
   // ----- tree actions -----
@@ -640,19 +693,21 @@ export function App() {
   const startImport = async () => {
     setImportMenu(false);
     try {
-      const preview = await api.pickImportFiles();
+      const preview = await api.pickImportFiles(collection?.root);
       if (preview) setImportPreview(preview);
     } catch (err) {
       notify(errorMessage(err), true);
     }
   };
 
-  const finishImport = async (root: string, kind: 'new' | 'environments', skipped: string[]) => {
+  const finishImport = async (kind: ImportTarget['kind'], { root, skipped, message, notInSource }: ImportOutcome) => {
     setImportPreview(null);
     if (skipped.length) notify(`Imported, but skipped: ${skipped.join('; ')}`, true);
-    if (kind === 'environments') {
+    if (kind === 'environments' || kind === 'update') {
       await loadCollection(root);
-      if (!skipped.length) notify('Environments added');
+      if (kind === 'update' && notInSource?.length) {
+        notify(`${message}. No longer in the file (kept): ${notInSource.join(', ')}`);
+      } else if (!skipped.length) notify(kind === 'update' ? message! : 'Environments added');
       return;
     }
     if (anyDirty && !confirm(`Imported into ${root}.\n\nOpen it now? Unsaved changes in open requests will be lost.`)) return;
@@ -687,17 +742,40 @@ export function App() {
         <h1>apitest</h1>
         <p className="muted">API tests as plain YAML files you keep in git.</p>
         {startupDone && (
-          <div className="welcome-actions">
-            <button className="primary big" onClick={openFolder}>
-              Open collection folder…
-            </button>
-            <button className="big" onClick={startImport}>
-              Import Postman / OpenAPI…
-            </button>
-          </div>
+          <>
+            <div className="welcome-cards">
+              <button className="welcome-card" onClick={openFolder}>
+                <b>Open or create</b>
+                <span className="muted">A folder with a collection.yaml, or an empty folder for a new collection.</span>
+              </button>
+              <button className="welcome-card" onClick={startImport}>
+                <b>Import</b>
+                <span className="muted">Postman collection or environment, OpenAPI 3 / Swagger 2, or an apitest bundle.</span>
+              </button>
+              <button className="welcome-card accent" onClick={createSample}>
+                <b>Try the sample collection</b>
+                <span className="muted">A short tour: send, check, save and run requests against httpbin.org.</span>
+              </button>
+            </div>
+            {recent.length > 0 && (
+              <div className="welcome-recent">
+                <h3>Recent</h3>
+                <ul>
+                  {recent.map((r) => (
+                    <li key={r}>
+                      <button className="recent-open" onClick={() => void openRecent(r)} title={r}>
+                        <b>{r.split(/[\\/]/).pop()}</b> <span className="muted mono">{r}</span>
+                      </button>
+                      <button className="icon-btn" aria-label={`Remove ${r} from recent`} title="Remove from this list" onClick={() => forgetRecent(r)}>
+                        ×
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
         )}
-        <p className="hint">Pick a folder with a collection.yaml, or an empty folder to start a new collection.</p>
-        <p className="hint">Import takes an apitest bundle (.apitest.json), a Postman collection (v2.0/v2.1) or environment, or an OpenAPI 3 / Swagger 2 file.</p>
         {importDialog}
         {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div>}
       </div>
@@ -863,6 +941,13 @@ export function App() {
               </div>
             ) : (
               <div className="empty-state muted">
+                {onboarding && !onboarding.dismissed && (
+                  <GettingStarted
+                    state={{ ...onboarding, environment: onboarding.environment || !!envId }}
+                    onDismiss={dismissOnboarding}
+                    onRunner={() => setView('runner')}
+                  />
+                )}
                 <p>Select a request in the sidebar, or create one with +.</p>
                 <p className="hint">Ctrl+K go to request · Ctrl+N new · Ctrl+Enter send · Ctrl+S save · Ctrl+W close tab</p>
               </div>

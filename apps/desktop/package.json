@@ -12,7 +12,9 @@
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "dist": "electron-vite build && electron-builder --win",
-    "test:smoke": "electron-vite build && node test/smoke.mjs"
+    "test:smoke": "electron-vite build && node test/smoke.mjs",
+    "test:installed": "node test/installed.mjs",
+    "icon": "node scripts/make-icon.mjs"
   },
   "dependencies": {
     "@apitest/core": "0.1.0",

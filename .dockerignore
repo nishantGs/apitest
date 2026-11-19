@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+.git
+apps/desktop/out
+apps/desktop/release
+reports
+deploy/.env

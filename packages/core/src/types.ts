@@ -130,6 +130,12 @@ export interface RequestDef {
   retries?: RetryPolicy;
   options?: RequestOptions;
   scripts?: ScriptSet;
+  /**
+   * Where an imported request came from, e.g. "postman:<item id>" or
+   * "openapi:<operationId>". Importing the same source again updates this
+   * request instead of adding a copy.
+   */
+  importedFrom?: string;
 }
 
 /** A request as it lives on disk inside a collection. */
@@ -168,6 +174,8 @@ export interface FolderItem {
   variables?: Variable[];
   /** Free text shown on the folder's Overview tab. */
   description?: string;
+  /** Source of an imported folder (see RequestDef.importedFrom). */
+  importedFrom?: string;
   items: CollectionItem[];
 }
 

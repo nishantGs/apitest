@@ -1,13 +1,32 @@
 appId: dev.apitest.desktop
 productName: apitest
+copyright: Copyright © apitest contributors
 directories:
   output: release
   buildResources: build
 files:
   - out/**/*
   - package.json
+# Only English UI strings from Chromium: the app itself is English.
+electronLanguages:
+  - en-US
 win:
   target: nsis
+  # build/icon.ico comes from scripts/make-icon.mjs
+  icon: build/icon.ico
+  # Not code-signed yet: Windows SmartScreen warns on first run ("More info" → "Run anyway").
 nsis:
+  # The installer asks: just me (no admin) or everyone, and where to install.
   oneClick: false
+  perMachine: false
+  allowElevation: true
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: apitest
+  uninstallDisplayName: apitest ${version}
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  # Collections are the user's own folders; never delete user data on uninstall.
+  deleteAppDataOnUninstall: false
+  artifactName: apitest-setup-${version}.${ext}

@@ -23,6 +23,9 @@ import type {
 export const IPC = {
   collectionOpen: 'collection:open',
   collectionCreate: 'collection:create',
+  collectionCreateSample: 'collection:create-sample',
+  recentRemove: 'recent:remove',
+  onboardingUpdate: 'onboarding:update',
   collectionLoad: 'collection:load',
   collectionChanged: 'collection:changed',
   collectionExport: 'collection:export',
@@ -165,18 +168,34 @@ export interface ImportPreview {
   /** Refers to the parsed files kept in the main process until commit. */
   id: string;
   files: { name: string; format: string }[];
-  collection?: { name: string; requests: number; folders: number };
+  collection?: { name: string; requests: number; folders: number; examples?: number };
   environments: string[];
   warnings: string[];
   /** Where a new collection folder would be created by default. */
   parentDir: string;
+  /**
+   * How many of the file's requests and folders were imported into the open
+   * collection before (same source id). More than 0: it can be updated in place.
+   */
+  matchesOpen?: number;
 }
 
 export type ImportTarget =
   /** Create a new collection folder named after the collection inside `parentDir`. */
   | { kind: 'new'; parentDir: string }
   /** Only environments: add them to an open collection. */
-  | { kind: 'environments'; root: string };
+  | { kind: 'environments'; root: string }
+  /** Import again into the open collection: update what matches, add the rest, delete nothing. */
+  | { kind: 'update'; root: string };
+
+export interface ImportOutcome {
+  root: string;
+  skipped: string[];
+  /** For updates: what changed, in a sentence. */
+  message?: string;
+  /** For updates: items imported before that are no longer in the file. */
+  notInSource?: string[];
+}
 
 /** A client certificate sent to one host: a .pfx/.p12 file, or PEM certificate and key files. */
 export interface ClientCertSetting {
@@ -202,8 +221,20 @@ export interface AppNetworkSettings {
   clientCerts: ClientCertSetting[];
 }
 
+/** First-run "Getting started" checklist: which steps were done, or dismissed. */
+export interface OnboardingState {
+  environment?: boolean;
+  sent?: boolean;
+  saved?: boolean;
+  ran?: boolean;
+  dismissed?: boolean;
+}
+
 export interface Settings {
   lastCollection?: string;
+  /** Collections opened before, most recent first (at most 8). Missing folders are left out when read. */
+  recentCollections?: string[];
+  onboarding?: OnboardingState;
   /** Global variables: this machine only, apply to every collection, lowest priority. */
   globals?: Variable[];
   network?: AppNetworkSettings;
@@ -250,6 +281,12 @@ export interface ItemSettings {
 export interface DesktopApi {
   openCollectionDialog(): Promise<OpenResult | null>;
   createCollection(root: string): Promise<Collection>;
+  /** Asks where to put it, then writes the sample collection there. Returns its root, or null if cancelled. */
+  createSampleCollection(): Promise<string | null>;
+  /** Forgets a collection in the welcome screen's recent list. */
+  removeRecent(root: string): Promise<void>;
+  /** Marks steps of the first-run checklist as done (or dismisses it). */
+  updateOnboarding(patch: OnboardingState): Promise<void>;
   loadCollection(root: string): Promise<Collection>;
   onCollectionChanged(cb: (root: string) => void): () => void;
   /**
@@ -296,10 +333,11 @@ export interface DesktopApi {
 
   importCurl(command: string): Promise<RequestDef>;
   /** Asks for Postman / OpenAPI / Swagger files and parses them. Null if cancelled. */
-  pickImportFiles(): Promise<ImportPreview | null>;
+  /** `openRoot`: the open collection, to tell whether the file can update it. */
+  pickImportFiles(openRoot?: string): Promise<ImportPreview | null>;
   chooseImportFolder(defaultPath: string): Promise<string | null>;
   /** Writes the import. Returns the collection root to open, and requests that could not be written. */
-  commitImport(id: string, target: ImportTarget): Promise<{ root: string; skipped: string[] }>;
+  commitImport(id: string, target: ImportTarget): Promise<ImportOutcome>;
   toCurl(request: ResolvedRequest): Promise<string>;
   copyText(text: string): Promise<void>;
 

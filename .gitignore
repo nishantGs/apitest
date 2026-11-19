@@ -3,3 +3,4 @@ dist/
 *.tsbuildinfo
 reports/
 .env
+deploy/.env

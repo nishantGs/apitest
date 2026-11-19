@@ -50,7 +50,7 @@ describe('Postman import', () => {
     expect(col.name).toBe('Demo API (Postman)');
     expect(col.variables).toEqual({ baseUrl: 'http://localhost:4010' });
     expect(col.auth).toEqual({ type: 'bearer', token: '{{token}}' });
-    expect(countItems(col.items)).toEqual({ requests: 5, folders: 1 });
+    expect(countItems(col.items)).toEqual({ requests: 5, folders: 1, examples: 1 });
     expect(r.warnings).toEqual([]);
 
     const login = byName(col.items, 'Login');

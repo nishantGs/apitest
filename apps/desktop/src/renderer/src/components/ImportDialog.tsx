@@ -1,15 +1,15 @@
 import { useState } from 'react';
 import type { Collection } from '@apitest/core';
-import type { ImportPreview } from '@shared/ipc';
+import type { ImportOutcome, ImportPreview, ImportTarget } from '@shared/ipc';
 import { Modal } from './Modal';
 import { api, errorMessage } from '../lib/util';
 
 interface Props {
   preview: ImportPreview;
-  /** The open collection, if any; environment-only imports go into it. */
+  /** The open collection, if any; environment-only imports go into it, and it can be updated. */
   current: Collection | null;
   onClose: () => void;
-  onDone: (root: string, kind: 'new' | 'environments', skipped: string[]) => void;
+  onDone: (kind: ImportTarget['kind'], outcome: ImportOutcome) => void;
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -23,14 +23,21 @@ export function ImportDialog({ preview, current, onClose, onDone }: Props) {
   const col = preview.collection;
   const envOnly = !col;
   const canImport = col ? true : !!current;
+  // Imported into the open collection before: updating it is the likely intent.
+  const canUpdate = !!col && !!current && (preview.matchesOpen ?? 0) > 0;
+  const [mode, setMode] = useState<'update' | 'new'>(canUpdate ? 'update' : 'new');
 
   const run = async () => {
     setBusy(true);
     setError('');
     try {
-      const target = col ? ({ kind: 'new', parentDir } as const) : ({ kind: 'environments', root: current!.root } as const);
+      const target: ImportTarget = !col
+        ? { kind: 'environments', root: current!.root }
+        : canUpdate && mode === 'update'
+          ? { kind: 'update', root: current!.root }
+          : { kind: 'new', parentDir };
       const res = await api.commitImport(preview.id, target);
-      onDone(res.root, target.kind, res.skipped);
+      onDone(target.kind, res);
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -55,7 +62,7 @@ export function ImportDialog({ preview, current, onClose, onDone }: Props) {
           <span className="spacer" />
           <button onClick={onClose}>Cancel</button>
           <button className="primary" onClick={run} disabled={!canImport || busy}>
-            {busy ? 'Importing…' : col ? 'Create collection' : 'Add environments'}
+            {busy ? 'Importing…' : !col ? 'Add environments' : canUpdate && mode === 'update' ? 'Update collection' : 'Create collection'}
           </button>
         </>
       }
@@ -73,8 +80,26 @@ export function ImportDialog({ preview, current, onClose, onDone }: Props) {
           <p>
             <b>{col.name}</b> — {plural(col.requests, 'request')}
             {col.folders ? ` in ${plural(col.folders, 'folder')}` : ''}
+            {col.examples ? `, ${plural(col.examples, 'saved example')}` : ''}
             {preview.environments.length > 0 && <>, environments: {preview.environments.join(', ')}</>}
           </p>
+          {canUpdate && (
+            <div className="import-mode radio-row">
+              <label>
+                <input type="radio" name="import-mode" checked={mode === 'update'} onChange={() => setMode('update')} /> Update <b>{current!.name}</b>
+              </label>
+              <label>
+                <input type="radio" name="import-mode" checked={mode === 'new'} onChange={() => setMode('new')} /> Create a new collection
+              </label>
+            </div>
+          )}
+          {canUpdate && mode === 'update' ? (
+            <p className="hint">
+              {plural(preview.matchesOpen!, 'item')} in this file {preview.matchesOpen === 1 ? 'was' : 'were'} imported into <b>{current!.name}</b> before. Matching
+              requests are updated in place (same files and ids; your assertions, scripts and other additions are kept), new ones are added, and nothing is deleted.
+            </p>
+          ) : (
+            <>
           <div className="import-dest">
             <span className="muted">Creates a new folder inside</span>
             <span className="mono dest-path" title={parentDir}>
@@ -83,6 +108,8 @@ export function ImportDialog({ preview, current, onClose, onDone }: Props) {
             <button onClick={change}>Change…</button>
           </div>
           <p className="hint">Existing folders are never overwritten. Requests are saved as YAML files you can commit to git.</p>
+            </>
+          )}
         </div>
       )}
 

@@ -1903,3 +1903,129 @@ input.invalid {
 .retry-fields .muted {
   font-size: 12px;
 }
+
+/* ---------- first run: welcome cards, recent collections, getting started (M8) ---------- */
+
+.welcome-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 220px));
+  gap: 12px;
+  margin: 16px 0 8px;
+}
+.welcome-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+  cursor: pointer;
+  white-space: normal;
+  height: auto;
+}
+.welcome-card:hover {
+  border-color: var(--accent);
+}
+.welcome-card.accent {
+  border-color: var(--accent);
+}
+.welcome-card .muted {
+  font-size: 12px;
+  line-height: 1.4;
+}
+.welcome-recent {
+  width: min(684px, 90vw);
+  margin-top: 12px;
+}
+.welcome-recent h3 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: 0 0 6px;
+}
+.welcome-recent ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.welcome-recent li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.recent-open {
+  flex: 1;
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  border: none;
+  background: none;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.recent-open:hover {
+  background: var(--bg-hover);
+}
+.recent-open .mono {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.getting-started {
+  text-align: left;
+  width: min(520px, 90%);
+  margin: 0 auto 24px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+  color: var(--text);
+}
+.getting-started header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.getting-started ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.getting-started li {
+  display: flex;
+  gap: 10px;
+  padding: 6px 0;
+}
+.getting-started .step-mark {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ok);
+}
+.getting-started li.done .step-mark {
+  border-color: var(--ok);
+}
+.getting-started li.done .step-title {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+.getting-started .step-how {
+  font-size: 12px;
+  color: var(--muted);
+}

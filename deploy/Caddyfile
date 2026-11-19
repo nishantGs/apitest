@@ -1,0 +1,6 @@
+# HTTPS for the apitest server. Caddy gets and renews the certificate itself
+# (Let's Encrypt) once APITEST_DOMAIN points at this machine. WebSockets pass through.
+{$APITEST_DOMAIN} {
+	encode gzip
+	reverse_proxy server:3000
+}

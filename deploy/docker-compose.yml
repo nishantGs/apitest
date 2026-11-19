@@ -1,0 +1,66 @@
+# apitest sync server: server + PostgreSQL + Caddy (HTTPS).
+#   cp .env.example .env    # then edit it
+#   docker compose up -d
+# See deploy/README.md.
+name: apitest
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: apitest
+      POSTGRES_USER: apitest
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U apitest -d apitest"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  server:
+    build:
+      context: ..
+      dockerfile: apps/server/Dockerfile
+    image: apitest-server:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://apitest:${POSTGRES_PASSWORD}@postgres:5432/apitest
+      APITEST_PUBLIC_URL: https://${APITEST_DOMAIN:?Set APITEST_DOMAIN in .env}
+      APITEST_SIGNUP: ${APITEST_SIGNUP:-invite}
+      APITEST_GOOGLE_CLIENT_ID: ${APITEST_GOOGLE_CLIENT_ID:-}
+      APITEST_GOOGLE_CLIENT_SECRET: ${APITEST_GOOGLE_CLIENT_SECRET:-}
+      APITEST_MICROSOFT_CLIENT_ID: ${APITEST_MICROSOFT_CLIENT_ID:-}
+      APITEST_MICROSOFT_CLIENT_SECRET: ${APITEST_MICROSOFT_CLIENT_SECRET:-}
+      APITEST_MICROSOFT_TENANT: ${APITEST_MICROSOFT_TENANT:-organizations}
+      APITEST_OIDC_PROVIDERS: ${APITEST_OIDC_PROVIDERS:-}
+      APITEST_MAX_UPLOAD_MB: ${APITEST_MAX_UPLOAD_MB:-50}
+    # Not published: only Caddy talks to it.
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APITEST_DOMAIN: ${APITEST_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:
