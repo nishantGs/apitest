@@ -4,8 +4,8 @@ url: "{{baseUrl}}/users"
 body:
   type: json
   content:
-    name: Ram
-    email: "ram+{{$randomInt}}@example.com"
+    name: "{{fullName}}"
+    email: "user+{{$randomInt}}@example.com"
 assert:
   - status: 201
   - header: content-type
@@ -13,6 +13,6 @@ assert:
   - header: location
     matches: ^/users/\d+$
   - jsonpath: $.name
-    equals: Ram
+    equals: "{{fullName}}"
 extract:
   userId: $.id

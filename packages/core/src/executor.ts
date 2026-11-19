@@ -1,9 +1,11 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { STATUS_CODES } from 'node:http';
-import { Agent, interceptors, request, type Dispatcher } from 'undici';
 import { resolveDeep, resolveString, type ResolveContext, type VariableScope } from './variables.js';
-import type { Auth, HttpResponse, RequestDef, ResolvedRequest } from './types.js';
+import { isBinaryBody } from './response-files.js';
+import { sendRaw, type NetworkOptions, type SendSwitches } from './network.js';
+import { getAccessToken, type OAuth2Options } from './oauth2.js';
+import type { Auth, HttpResponse, OAuth2Auth, RequestDef, ResolvedRequest } from './types.js';
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -13,6 +15,8 @@ export interface PrepareOptions {
   root?: string;
   /** Auth used when the request's auth is missing or "inherit". */
   inheritedAuth?: Auth;
+  /** Token cache and sign-in for OAuth 2.0 auth. */
+  oauth2?: OAuth2Options;
 }
 
 export interface PreparedRequest {
@@ -21,6 +25,10 @@ export interface PreparedRequest {
   init: RequestInit;
   unresolved: string[];
   timeoutMs: number;
+  /** Per-request switches (cookies, TLS check). */
+  switches: SendSwitches;
+  /** Values to mask that are not declared secrets (an OAuth2 access token). */
+  secrets: string[];
 }
 
 function hasHeader(headers: Record<string, string>, name: string): boolean {
@@ -46,10 +54,16 @@ export async function prepareRequest(def: RequestDef, opts: PrepareOptions): Pro
   for (const [k, v] of Object.entries(resolveDeep(def.headers ?? {}, ctx))) headers[k] = String(v);
 
   // Auth
+  const secrets: string[] = [];
   const auth = !def.auth || def.auth.type === 'inherit' ? opts.inheritedAuth : def.auth;
   if (auth) {
     const a = resolveDeep(auth, ctx);
-    if (a.type === 'bearer' && !hasHeader(headers, 'authorization')) {
+    if (a.type === 'oauth2' && !hasHeader(headers, 'authorization')) {
+      const token = await getAccessToken(a as OAuth2Auth, opts.oauth2);
+      const type = !token.tokenType || /^bearer$/i.test(token.tokenType) ? 'Bearer' : token.tokenType;
+      headers['Authorization'] = `${type} ${token.accessToken}`;
+      secrets.push(token.accessToken);
+    } else if (a.type === 'bearer' && !hasHeader(headers, 'authorization')) {
       headers['Authorization'] = `Bearer ${a.token}`;
     } else if (a.type === 'basic' && !hasHeader(headers, 'authorization')) {
       headers['Authorization'] = 'Basic ' + Buffer.from(`${a.username}:${a.password}`).toString('base64');
@@ -62,28 +76,39 @@ export async function prepareRequest(def: RequestDef, opts: PrepareOptions): Pro
   // Body
   let body: BodyInit | undefined;
   let bodyPreview: string | undefined;
+  let bodySpec: ResolvedRequest['body'];
   const b = def.body;
   if (b && b.type !== 'none' && def.method !== 'GET' && def.method !== 'HEAD') {
     if (b.type === 'json') {
       body = typeof b.content === 'string' ? resolveString(b.content, ctx) : JSON.stringify(resolveDeep(b.content, ctx), null, 2);
       if (!hasHeader(headers, 'content-type')) headers['Content-Type'] = 'application/json';
       bodyPreview = body;
+      bodySpec = { type: 'text', text: body };
     } else if (b.type === 'text') {
       body = resolveString(b.content, ctx);
       if (!hasHeader(headers, 'content-type')) headers['Content-Type'] = b.contentType ?? 'text/plain';
       bodyPreview = body;
+      bodySpec = { type: 'text', text: body };
     } else if (b.type === 'form') {
       const params = new URLSearchParams();
-      for (const [k, v] of Object.entries(resolveDeep(b.fields, ctx))) params.append(k, String(v));
+      const fields: Record<string, string> = {};
+      for (const [k, v] of Object.entries(resolveDeep(b.fields, ctx))) {
+        params.append(k, String(v));
+        fields[k] = String(v);
+      }
       body = params;
       bodyPreview = params.toString();
-      // fetch sets the urlencoded content-type automatically
+      bodySpec = { type: 'form', fields };
+      // the urlencoded content-type is set when the body is encoded
     } else if (b.type === 'multipart') {
       const form = new FormData();
       const preview: string[] = [];
+      const fields: Record<string, string> = {};
+      const files: Record<string, string> = {};
       for (const [k, v] of Object.entries(resolveDeep(b.fields ?? {}, ctx))) {
         form.append(k, String(v));
         preview.push(`${k}=${v}`);
+        fields[k] = String(v);
       }
       for (const [k, file] of Object.entries(resolveDeep(b.files ?? {}, ctx))) {
         const full = path.resolve(opts.root ?? process.cwd(), String(file));
@@ -92,27 +117,29 @@ export async function prepareRequest(def: RequestDef, opts: PrepareOptions): Pro
         });
         form.append(k, new Blob([data]), path.basename(full));
         preview.push(`${k}=@${path.basename(full)}`);
+        files[k] = String(file);
       }
       body = form;
       bodyPreview = preview.join('\n');
-      // Let fetch set the multipart boundary
+      bodySpec = { type: 'multipart', fields, files };
+      // The multipart boundary is set when the body is encoded
       for (const key of Object.keys(headers)) if (key.toLowerCase() === 'content-type') delete headers[key];
     }
   }
 
+  const resolved: ResolvedRequest = { method: def.method, url: url.toString(), headers, bodyPreview };
+  if (bodySpec) resolved.body = bodySpec;
   return {
     url: url.toString(),
     init: { method: def.method, headers, body },
-    resolved: { method: def.method, url: url.toString(), headers, bodyPreview },
+    resolved,
     unresolved: [...unresolved],
     timeoutMs: def.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    switches: { ...def.options },
+    secrets,
   };
 }
 
-// undici's low-level client is used instead of fetch(): fetch follows browser rules
-// that get in the way of API testing (it blocks "unsafe" ports such as 6000 and
-// forbids some headers). Redirects are followed like a browser would.
-const dispatcher = new Agent().compose(interceptors.redirect({ maxRedirections: 10 }));
 
 /** Turn FormData / URLSearchParams into bytes plus the matching Content-Type. */
 async function encodeBody(body: BodyInit | undefined): Promise<{ data?: string | Buffer; contentType?: string }> {
@@ -122,7 +149,8 @@ async function encodeBody(body: BodyInit | undefined): Promise<{ data?: string |
   return { data: Buffer.from(await r.arrayBuffer()), contentType: r.headers.get('content-type') ?? undefined };
 }
 
-export async function sendRequest(prepared: PreparedRequest, signal?: AbortSignal): Promise<HttpResponse> {
+/** Sends a prepared request. `network` = proxy, TLS, client certificates, cookie jar. */
+export async function sendRequest(prepared: PreparedRequest, signal?: AbortSignal, network: NetworkOptions = {}): Promise<HttpResponse> {
   const timeout = AbortSignal.timeout(prepared.timeoutMs);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 
@@ -135,16 +163,15 @@ export async function sendRequest(prepared: PreparedRequest, signal?: AbortSigna
   let statusCode: number;
   let rawHeaders: Record<string, string | string[] | undefined>;
   try {
-    const res = await request(prepared.url, {
-      method: prepared.init.method as Dispatcher.HttpMethod,
-      headers,
-      body: data,
-      signal: combined,
-      dispatcher,
-    });
-    statusCode = res.statusCode;
+    const res = await sendRaw(
+      { method: String(prepared.init.method), url: prepared.url, headers, body: data },
+      network,
+      prepared.switches,
+      combined,
+    );
+    statusCode = res.status;
     rawHeaders = res.headers;
-    buf = Buffer.from(await res.body.arrayBuffer());
+    buf = res.body;
   } catch (err) {
     throw new Error(describeFetchError(err, prepared.timeoutMs, timeout.aborted));
   }
@@ -160,17 +187,22 @@ export async function sendRequest(prepared: PreparedRequest, signal?: AbortSigna
 
 function parseResponse(status: number, headers: Record<string, string>, buf: Buffer, timeMs: number): HttpResponse {
   const statusText = STATUS_CODES[status] ?? '';
-  const text = buf.toString('utf8');
-  let json: unknown;
   const ct = headers['content-type'] ?? '';
-  if (ct.includes('json') || /^\s*[[{]/.test(text)) {
+  const binary = isBinaryBody(ct, buf);
+  const text = binary ? '' : buf.toString('utf8');
+  let json: unknown;
+  if (!binary && (ct.includes('json') || /^\s*[[{]/.test(text))) {
     try {
       json = JSON.parse(text);
     } catch {
       /* not JSON */
     }
   }
-  return { status, statusText, headers, body: text, json, sizeBytes: buf.length, timeMs };
+  const res: HttpResponse = { status, statusText, headers, body: text, json, sizeBytes: buf.length, timeMs };
+  if (binary) res.binary = true;
+  // The exact bytes, kept out of anything that serializes the response (see HttpResponse.raw).
+  Object.defineProperty(res, 'raw', { value: new Uint8Array(buf), enumerable: false });
+  return res;
 }
 
 function describeFetchError(err: unknown, timeoutMs: number, timedOut: boolean): string {
@@ -181,7 +213,8 @@ function describeFetchError(err: unknown, timeoutMs: number, timedOut: boolean):
   if (code === 'ECONNREFUSED') return 'Connection refused. Is the server running?';
   if (code === 'ENOTFOUND') return 'Host not found (DNS lookup failed)';
   if (code === 'ECONNRESET') return 'Connection was reset by the server';
-  if (code && (code.startsWith('CERT') || code === 'DEPTH_ZERO_SELF_SIGNED_CERT' || code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE')) {
+  if (code === 'UND_ERR_REQ_RETRY' || /proxy/i.test(e.message ?? '')) return `Proxy error: ${e.cause?.message ?? e.message}`;
+  if (code && (code.startsWith('CERT') || code.includes('SELF_SIGNED') || code.startsWith('UNABLE_TO_') || code === 'ERR_TLS_CERT_ALTNAME_INVALID')) {
     return `TLS certificate error (${code})`;
   }
   return e.cause?.message ?? e.message;

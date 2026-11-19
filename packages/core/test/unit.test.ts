@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { queryPath } from '../src/jsonpath.js';
-import { VariableScope, resolveDeep, resolveString, maskSecrets } from '../src/variables.js';
+import { VariableScope, resolveDeep, resolveString, maskSecrets, formatDate } from '../src/variables.js';
 import { evaluateAssertion, parseAssertions, serializeAssertions, extractValue } from '../src/assertions.js';
 import { parseCurl, shellSplit, toCurl } from '../src/curl.js';
 import { normalizeRequest, serializeRequest } from '../src/collection.js';
@@ -66,6 +66,14 @@ describe('variables', () => {
     const scope = new VariableScope({});
     expect(resolveString('{{$uuid}}', { scope })).toMatch(/^[0-9a-f-]{36}$/);
     expect(resolveString('{{$env.APITEST_TEST_VAR}}', { scope })).toBe('from-os');
+  });
+  it('handles $randomEmail, $randomString and $date', () => {
+    const scope = new VariableScope({});
+    expect(resolveString('{{$randomEmail}}', { scope })).toMatch(/^user\.[a-z0-9]{8}@example\.com$/);
+    expect(resolveString('{{$randomString}}', { scope })).toMatch(/^[a-z0-9]{12}$/);
+    expect(resolveString('{{$randomString}}', { scope })).not.toBe(resolveString('{{$randomString}}', { scope }));
+    expect(resolveString('{{$date:YYYY-MM-DD}}', { scope })).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(formatDate(new Date(2026, 0, 5, 9, 7, 3), 'DD/MM/YYYY HH:mm:ss')).toBe('05/01/2026 09:07:03');
   });
   it('resolves deeply and stringifies non-strings', () => {
     const scope = new VariableScope({ id: 5 });
@@ -183,6 +191,27 @@ describe('curl import', () => {
     const out = toCurl({ method: 'POST', url: 'https://x.io', headers: { A: "it's" }, bodyPreview: '{}' });
     expect(out).toContain(`-H 'A: it'\\''s'`);
     expect(shellSplit(out.replace(/\\\n/g, ' '))).toEqual(['curl', '-X', 'POST', 'https://x.io', '-H', "A: it's", '--data-raw', '{}']);
+  });
+});
+
+describe('request files: M5 and M6 fields', () => {
+  it('round-trips OAuth2 auth, options and scripts through YAML', () => {
+    const def = normalizeRequest({
+      name: 'Pay',
+      method: 'POST',
+      url: '{{baseUrl}}/pay',
+      auth: { type: 'oauth2', grant: 'authorization_code', tokenUrl: 't', clientId: 'c', authUrl: 'a', redirectUri: 'r', scope: 'pay', pkce: false, clientAuth: 'body' },
+      options: { cookies: false, verifyTls: false, unknown: 1 },
+      scripts: { pre: "at.request.headers['X'] = '1';\n", post: { file: 'scripts/check.js' } },
+    });
+    expect(def.auth).toEqual({ type: 'oauth2', grant: 'authorization_code', tokenUrl: 't', clientId: 'c', authUrl: 'a', redirectUri: 'r', scope: 'pay', pkce: false, clientAuth: 'body' });
+    expect(def.options).toEqual({ cookies: false, verifyTls: false });
+    expect(normalizeRequest(YAML.parse(serializeRequest(def)))).toEqual(def);
+    expect(serializeRequest(def)).toContain('scripts:\n  pre: |\n    at.request.headers');
+  });
+
+  it('rejects scripts that are neither text nor a file', () => {
+    expect(() => normalizeRequest({ url: 'x', scripts: { pre: 42 } })).toThrow(/scripts.pre/);
   });
 });
 

@@ -93,6 +93,9 @@ function actualFor(a: Assertion, res: HttpResponse): { found: boolean; value: un
     case 'jsonpath':
       if (res.json === undefined) return { found: false, value: undefined };
       return queryPath(res.json, a.path ?? '$');
+    case 'script':
+      // Script tests are decided by at.test() in the sandbox, never evaluated here.
+      return { found: false, value: undefined };
   }
 }
 
@@ -118,6 +121,7 @@ function fmt(v: unknown): string {
 }
 
 export function describeAssertion(a: Assertion): string {
+  if (a.target === 'script') return a.path ?? 'script test';
   const subject = a.path !== undefined ? `${a.target} ${a.path}` : a.target;
   if (a.op === 'exists') return `${subject} ${a.expected === false ? 'does not exist' : 'exists'}`;
   return `${subject} ${a.op} ${fmt(a.expected)}`;

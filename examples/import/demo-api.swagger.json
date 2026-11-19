@@ -1,0 +1,54 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Demo API (Swagger 2)", "version": "1.0.0" },
+  "host": "localhost:4010",
+  "basePath": "/",
+  "schemes": ["http"],
+  "consumes": ["application/json"],
+  "produces": ["application/json"],
+  "securityDefinitions": {
+    "apiKey": { "type": "apiKey", "name": "X-API-Key", "in": "header" },
+    "basic": { "type": "basic" }
+  },
+  "security": [{ "apiKey": [] }],
+  "paths": {
+    "/users": {
+      "get": {
+        "tags": ["users"],
+        "summary": "List users",
+        "parameters": [{ "name": "limit", "in": "query", "type": "integer", "required": true, "default": 10 }],
+        "responses": { "200": { "description": "OK" } }
+      },
+      "post": {
+        "tags": ["users"],
+        "summary": "Create user",
+        "security": [{ "basic": [] }],
+        "parameters": [{ "name": "body", "in": "body", "schema": { "$ref": "#/definitions/User" } }],
+        "responses": { "201": { "description": "Created" } }
+      }
+    },
+    "/users/{id}/avatar": {
+      "put": {
+        "tags": ["users"],
+        "summary": "Upload avatar",
+        "consumes": ["multipart/form-data"],
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "type": "integer", "x-example": 7 },
+          { "name": "file", "in": "formData", "type": "file" },
+          { "name": "caption", "in": "formData", "type": "string", "default": "me" }
+        ],
+        "responses": { "200": { "description": "OK" } }
+      }
+    }
+  },
+  "definitions": {
+    "User": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "example": "Ram" },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "friend": { "$ref": "#/definitions/User" }
+      }
+    }
+  }
+}

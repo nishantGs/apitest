@@ -1,3 +1,4 @@
+import { curlSnippet } from './snippets.js';
 import type { Body, HttpMethod, RequestDef, ResolvedRequest } from './types.js';
 import { HTTP_METHODS } from './types.js';
 
@@ -222,11 +223,6 @@ const shQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** Turn a resolved (already sent) request back into a cURL command. */
 export function toCurl(req: ResolvedRequest): string {
-  const first = ['curl'];
-  if (req.method !== 'GET') first.push('-X', req.method);
-  first.push(shQuote(req.url));
-  const lines = [first.join(' ')];
-  for (const [k, v] of Object.entries(req.headers)) lines.push(`-H ${shQuote(`${k}: ${v}`)}`);
-  if (req.bodyPreview) lines.push(`--data-raw ${shQuote(req.bodyPreview)}`);
-  return lines.join(' \\\n  ');
+  // Form bodies become --data-urlencode and multipart bodies -F flags (see snippets.ts).
+  return curlSnippet(req);
 }

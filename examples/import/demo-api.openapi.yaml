@@ -1,0 +1,133 @@
+openapi: 3.0.3
+info:
+  title: Demo API (OpenAPI)
+  version: 1.0.0
+servers:
+  - url: http://localhost:4010
+    description: Local
+  - url: https://demo.example.com/{basePath}
+    description: Staging
+    variables:
+      basePath:
+        default: v1
+tags:
+  - name: auth
+  - name: users
+security:
+  - bearerAuth: []
+paths:
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Log in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+            example:
+              username: admin
+              password: secret
+      responses:
+        '200':
+          description: A token
+        '401':
+          description: Wrong credentials
+  /users:
+    get:
+      tags: [users]
+      summary: List users
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: filter
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/User' }
+    post:
+      tags: [users]
+      summary: Create user
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewUser'
+      responses:
+        '201':
+          description: Created
+  /users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, example: 1 }
+    get:
+      tags: [users]
+      summary: Get user
+      responses:
+        '200':
+          description: The user
+    delete:
+      tags: [users]
+      operationId: deleteUser
+      responses:
+        '204':
+          description: Deleted
+  /echo:
+    post:
+      summary: Echo the request
+      parameters:
+        - name: X-Trace
+          in: header
+          required: true
+          schema: { type: string, example: abc }
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                a: { type: string, example: one }
+                b: { type: integer }
+      responses:
+        2XX:
+          description: Echo
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    Credentials:
+      type: object
+      properties:
+        username: { type: string }
+        password: { type: string, format: password }
+    NewUser:
+      type: object
+      required: [name, email]
+      properties:
+        id: { type: integer, readOnly: true }
+        name: { type: string, example: Ram }
+        email: { type: string, format: email }
+        manager:
+          $ref: '#/components/schemas/User'
+    User:
+      allOf:
+        - $ref: '#/components/schemas/NewUser'
+        - type: object
+          properties:
+            createdAt: { type: string, format: date-time }

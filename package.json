@@ -10,7 +10,12 @@
     "build": "tsc -b packages/core packages/cli",
     "test": "vitest run",
     "demo:server": "node examples/demo-server.mjs",
-    "demo:run": "node packages/cli/dist/index.js run examples/demo-collection --env local"
+    "demo:run": "node packages/cli/dist/index.js run examples/demo-collection --env local",
+    "demo:run:data": "node packages/cli/dist/index.js run examples/demo-collection --env local --data examples/data/users.csv -r cli,html",
+    "desktop:dev": "npm run dev -w @apitest/desktop",
+    "desktop:build": "npm run build -w @apitest/desktop",
+    "desktop:test": "npm run test:smoke -w @apitest/desktop",
+    "desktop:dist": "npm run dist -w @apitest/desktop"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

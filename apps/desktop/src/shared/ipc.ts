@@ -1,0 +1,343 @@
+import type {
+  Auth,
+  CookieInfo,
+  OAuth2Auth,
+  ScriptSet,
+  SnippetLanguage,
+  Collection,
+  Environment,
+  EnvironmentInput,
+  LocalState,
+  LocalStatePatch,
+  BundleSummary,
+  Variable,
+  RequestDef,
+  RequestResult,
+  ResolvedRequest,
+  RetryPolicy,
+  RunSummary,
+  SavedExample,
+} from '@apitest/core';
+
+/** Channel names. Request/response channels use ipcMain.handle; events use webContents.send. */
+export const IPC = {
+  collectionOpen: 'collection:open',
+  collectionCreate: 'collection:create',
+  collectionLoad: 'collection:load',
+  collectionChanged: 'collection:changed',
+  collectionExport: 'collection:export',
+  requestSave: 'request:save',
+  requestCreate: 'request:create',
+  requestDelete: 'request:delete',
+  requestDuplicate: 'request:duplicate',
+  itemRename: 'item:rename',
+  itemMove: 'item:move',
+  folderCreate: 'folder:create',
+  requestSend: 'request:send',
+  sessionVars: 'session:vars',
+  sessionClear: 'session:clear',
+  runStart: 'run:start',
+  runStop: 'run:stop',
+  runEvent: 'run:event',
+  reportExport: 'report:export',
+  dataPick: 'data:pick',
+  envSave: 'env:save',
+  envDelete: 'env:delete',
+  collectionVariablesSave: 'collection:variables-save',
+  globalsGet: 'globals:get',
+  globalsSave: 'globals:save',
+  localGet: 'local:get',
+  localSet: 'local:set',
+  curlImport: 'curl:import',
+  importPick: 'import:pick',
+  importChooseFolder: 'import:choose-folder',
+  importCommit: 'import:commit',
+  curlExport: 'curl:export',
+  clipboardWrite: 'clipboard:write',
+  historyList: 'history:list',
+  historyGet: 'history:get',
+  responseLast: 'response:last',
+  responseSaveBody: 'response:save-body',
+  exampleSave: 'example:save',
+  exampleGet: 'example:get',
+  exampleDelete: 'example:delete',
+  historyClear: 'history:clear',
+  settingsGet: 'settings:get',
+  networkSave: 'settings:network-save',
+  filePick: 'file:pick',
+  oauthStatus: 'oauth:status',
+  oauthGetToken: 'oauth:get-token',
+  oauthClear: 'oauth:clear',
+  cookiesList: 'cookies:list',
+  cookiesPut: 'cookies:put',
+  cookiesDelete: 'cookies:delete',
+  cookiesClear: 'cookies:clear',
+  snippetGenerate: 'snippet:generate',
+  folderSettingsSave: 'folder:settings-save',
+  collectionSettingsSave: 'collection:settings-save',
+} as const;
+
+export interface OpenResult {
+  root: string;
+  /** False when the folder has no collection.yaml yet. */
+  isCollection: boolean;
+}
+
+export interface SendArgs {
+  root: string;
+  /** Id of the saved request, so its last response can be cached. */
+  requestId?: string;
+  /** The request as currently edited (may be unsaved). */
+  def: RequestDef;
+  path?: string;
+  environment?: string;
+}
+
+export interface RunArgs {
+  /** Chosen by the renderer so it can match events that arrive before startRun resolves. */
+  runId: string;
+  root: string;
+  environment?: string;
+  folder?: string;
+  bail?: boolean;
+  delayMs?: number;
+  /** A data file chosen with pickDataFile (the main process refuses any other path). */
+  dataFile?: string;
+  /** Default: the number of data rows, else 1. */
+  iterations?: number;
+  /** For requests without their own retries setting. */
+  retries?: RetryPolicy;
+  /** Only these request paths (re-run failed). */
+  only?: string[];
+}
+
+/** A data file picked for a data-driven run. */
+export interface DataFileInfo {
+  path: string;
+  name: string;
+  rows: number;
+  columns: string[];
+  /** The first few rows, for a preview. */
+  preview: Record<string, string>[];
+}
+
+export type ReportFormat = 'junit' | 'json' | 'html';
+
+export type RunEvent =
+  | { runId: string; type: 'requestStart'; name: string; path: string; index: number; total: number; iteration?: number }
+  | { runId: string; type: 'result'; result: RequestResult; index: number; total: number }
+  | { runId: string; type: 'done'; summary: RunSummary; stopped: boolean }
+  | { runId: string; type: 'error'; message: string };
+
+export interface HistoryEntry {
+  id: string;
+  at: string;
+  root: string;
+  path?: string;
+  environment?: string;
+  /** The request as sent from the editor, so it can be reopened. Secrets masked. */
+  def: RequestDef;
+  /** Secrets masked. In the history list the body is left out (see bodyStored). */
+  result: RequestResult;
+  /** Id of the saved request that was sent, if any. */
+  requestId?: string;
+  /** The response body is stored separately (history/<id>.body). */
+  bodyStored?: boolean;
+  /** The body was over 5 MB and was cut. */
+  truncated?: boolean;
+}
+
+/** Where a response body to save to a file comes from. The first one available is used. */
+export interface BodySource {
+  /** A response received in this session. */
+  responseId?: string;
+  historyId?: string;
+  /** With requestId: a saved example, or (without exampleId) the request's cached last response. */
+  root?: string;
+  requestId?: string;
+  exampleId?: string;
+  /** Request name, for the default file name. */
+  name: string;
+}
+
+/** What was found in the files picked for import, before anything is written. */
+export interface ImportPreview {
+  /** Refers to the parsed files kept in the main process until commit. */
+  id: string;
+  files: { name: string; format: string }[];
+  collection?: { name: string; requests: number; folders: number };
+  environments: string[];
+  warnings: string[];
+  /** Where a new collection folder would be created by default. */
+  parentDir: string;
+}
+
+export type ImportTarget =
+  /** Create a new collection folder named after the collection inside `parentDir`. */
+  | { kind: 'new'; parentDir: string }
+  /** Only environments: add them to an open collection. */
+  | { kind: 'environments'; root: string };
+
+/** A client certificate sent to one host: a .pfx/.p12 file, or PEM certificate and key files. */
+export interface ClientCertSetting {
+  /** api.example.com, api.example.com:8443, *.example.com, or * for every host. */
+  host: string;
+  certFile: string;
+  /** PEM only. */
+  keyFile?: string;
+  passphrase?: string;
+}
+
+/** Settings → Network: this machine only (settings.json), never in a collection. */
+export interface AppNetworkSettings {
+  /** system: the OS proxy (PAC scripts included); custom: proxyUrl; none: direct. */
+  proxyMode: 'none' | 'system' | 'custom';
+  proxyUrl: string;
+  /** Comma-separated hosts that skip the proxy (*.example.com, .example.com, localhost). */
+  noProxy: string;
+  /** Requests can override it (request Settings tab). */
+  verifyTls: boolean;
+  /** Extra trusted CA certificates (PEM files), on top of the built-in ones. */
+  caFiles: string[];
+  clientCerts: ClientCertSetting[];
+}
+
+export interface Settings {
+  lastCollection?: string;
+  /** Global variables: this machine only, apply to every collection, lowest priority. */
+  globals?: Variable[];
+  network?: AppNetworkSettings;
+}
+
+/** The OAuth 2.0 token cached for an auth setup (never the token itself). */
+export interface TokenStatus {
+  hasToken: boolean;
+  /** Valid and not about to expire. */
+  fresh: boolean;
+  expiresAt?: number;
+  obtainedAt?: number;
+  scope?: string;
+  /** It came with a refresh token. */
+  refreshable: boolean;
+}
+
+/** Which OAuth 2.0 setup: the auth as edited ({{variables}} are resolved with the environment). */
+export interface OAuthArgs {
+  root: string;
+  auth: OAuth2Auth;
+  environment?: string;
+  /** The request or folder the auth belongs to, so its folders' variables resolve too. */
+  path?: string;
+}
+
+export interface SnippetArgs extends SendArgs {
+  language: SnippetLanguage;
+  /** Show secret values instead of masking them (the eye toggle). */
+  reveal?: boolean;
+}
+
+export type FileKind = 'certificate' | 'key' | 'ca';
+
+/** What a folder page or the collection page edits: description, variables, auth and scripts for everything inside. */
+export interface ItemSettings {
+  description?: string;
+  /** Shared values; secret values go to local state, never the file. */
+  variables: Variable[];
+  auth?: Auth;
+  scripts?: ScriptSet;
+}
+
+export interface DesktopApi {
+  openCollectionDialog(): Promise<OpenResult | null>;
+  createCollection(root: string): Promise<Collection>;
+  loadCollection(root: string): Promise<Collection>;
+  onCollectionChanged(cb: (root: string) => void): () => void;
+  /**
+   * Exports the collection (or one folder) as an apitest bundle: asks where to save it.
+   * Secrets and local values are never included. Returns null if cancelled.
+   */
+  exportCollection(root: string, opts: { folder?: string; environments: string[]; includeExamples: boolean }): Promise<{ file: string; summary: BundleSummary } | null>;
+
+  saveRequest(root: string, path: string, def: RequestDef): Promise<void>;
+  /** Creates a new request file in `folder` ('' for the root). Returns its path. */
+  createRequest(root: string, folder: string, def: RequestDef): Promise<string>;
+  /** Moves a request file or folder to the recycle bin. */
+  deleteItem(root: string, path: string): Promise<void>;
+  duplicateRequest(root: string, path: string): Promise<string>;
+  /** Renames a request or folder (display name and file/dir). Returns the new path. */
+  renameItem(root: string, path: string, newName: string): Promise<string>;
+  createFolder(root: string, parent: string, name: string): Promise<string>;
+  /** Moves a request or folder into another folder ('' for the root). Its id is kept. */
+  moveItem(root: string, path: string, newParent: string): Promise<void>;
+
+  sendRequest(args: SendArgs): Promise<RequestResult>;
+  /** Values extracted by single sends in this session (the runtime scope). */
+  getSessionVars(root: string): Promise<Record<string, unknown>>;
+  clearSessionVars(root: string): Promise<void>;
+
+  startRun(args: RunArgs): Promise<void>;
+  stopRun(runId: string): Promise<void>;
+  onRunEvent(cb: (e: RunEvent) => void): () => void;
+  /** Shows a save dialog. Returns the written file, or null if cancelled. */
+  exportReport(root: string, summary: RunSummary, format: ReportFormat): Promise<string | null>;
+  /** Shows an open dialog for a CSV or JSON data file and reads it. Null if cancelled. */
+  pickDataFile(root: string): Promise<DataFileInfo | null>;
+
+  /** Saves an environment (new if it has no id). Secret values go to local state, never the file. */
+  saveEnvironment(root: string, env: EnvironmentInput): Promise<Environment>;
+  deleteEnvironment(root: string, id: string): Promise<void>;
+  /** This machine's values for the collection (.apitest/local.yaml). */
+  getLocalState(root: string): Promise<LocalState>;
+  /** Writes the shared collection variables (collection.yaml). Secret values go to local state. */
+  saveCollectionVariables(root: string, variables: Variable[]): Promise<void>;
+  getGlobals(): Promise<Variable[]>;
+  saveGlobals(globals: Variable[]): Promise<void>;
+  setLocalState(root: string, patch: LocalStatePatch): Promise<LocalState>;
+
+  importCurl(command: string): Promise<RequestDef>;
+  /** Asks for Postman / OpenAPI / Swagger files and parses them. Null if cancelled. */
+  pickImportFiles(): Promise<ImportPreview | null>;
+  chooseImportFolder(defaultPath: string): Promise<string | null>;
+  /** Writes the import. Returns the collection root to open, and requests that could not be written. */
+  commitImport(id: string, target: ImportTarget): Promise<{ root: string; skipped: string[] }>;
+  toCurl(request: ResolvedRequest): Promise<string>;
+  copyText(text: string): Promise<void>;
+
+  /** The last 500 sends, newest first, without response bodies. */
+  listHistory(): Promise<HistoryEntry[]>;
+  /** One history entry with its response body. */
+  getHistoryEntry(id: string): Promise<HistoryEntry | null>;
+  /** The last response received for a saved request (kept in .apitest/cache), or null. */
+  getLastResponse(root: string, requestId: string): Promise<RequestResult | null>;
+  /** Asks where to save, then writes the body exactly as received. Returns the file, or null if cancelled. */
+  saveResponseBody(source: BodySource): Promise<string | null>;
+  /** Saves a response received in this session as a named example of a request. Returns its id. */
+  saveExample(root: string, requestId: string, responseId: string, name: string): Promise<string>;
+  getExample(root: string, requestId: string, exampleId: string): Promise<SavedExample>;
+  deleteExample(root: string, requestId: string, exampleId: string): Promise<void>;
+  clearHistory(): Promise<void>;
+
+  getSettings(): Promise<Settings>;
+  saveNetworkSettings(network: AppNetworkSettings): Promise<void>;
+  /** Asks for a certificate, key or CA file. Returns its path, or null if cancelled. */
+  pickFile(kind: FileKind): Promise<string | null>;
+
+  getTokenStatus(args: OAuthArgs): Promise<TokenStatus>;
+  /** Fetches a new token now (authorization code: opens the sign-in window). */
+  getNewToken(args: OAuthArgs): Promise<TokenStatus>;
+  clearToken(args: OAuthArgs): Promise<void>;
+
+  /** The environment's cookie jar (this machine only, .apitest/cookies.json). */
+  listCookies(root: string, environment?: string): Promise<CookieInfo[]>;
+  putCookie(root: string, environment: string | undefined, cookie: CookieInfo): Promise<void>;
+  deleteCookie(root: string, environment: string | undefined, cookie: Pick<CookieInfo, 'domain' | 'path' | 'name'>): Promise<void>;
+  clearCookies(root: string, environment?: string): Promise<void>;
+
+  /** Code that sends the request as edited (scripts are not run). Secrets masked unless `reveal`. */
+  generateSnippet(args: SnippetArgs): Promise<string>;
+
+  /** Writes a folder's folder.yaml: description, variables, auth and scripts. */
+  saveFolderSettings(root: string, path: string, settings: ItemSettings): Promise<void>;
+  /** Writes the collection's description, variables, auth and scripts (collection.yaml). */
+  saveCollectionSettings(root: string, settings: ItemSettings): Promise<void>;
+}

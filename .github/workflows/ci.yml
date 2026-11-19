@@ -16,3 +16,8 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - run: npm run typecheck -w @apitest/desktop
+      - run: npm run build -w @apitest/desktop
+      # Electron needs a display; the Windows runner has one.
+      - if: runner.os == 'Windows'
+        run: node apps/desktop/test/smoke.mjs

@@ -5,7 +5,7 @@ A lightweight API testing tool, similar to Postman but limited to the essentials
 ```
 packages/core   request engine: file format, variables, HTTP, assertions, runner, reports
 packages/cli    `apitest` command for terminals and CI
-apps/desktop    Electron app (Phase 1, not started yet)
+apps/desktop    Electron desktop app
 examples/       demo API server and an example collection
 ```
 
@@ -21,22 +21,48 @@ npm run demo:server          # terminal 1: starts a demo API on :4010
 npm run demo:run             # terminal 2: runs examples/demo-collection
 ```
 
+## Desktop app
+
+```bash
+npm run desktop:dev          # start the app with hot reload
+npm run desktop:test         # build it and run the end-to-end smoke test
+npm run desktop:dist         # build a Windows installer into apps/desktop/release/
+```
+
+Open a collection folder (or an empty folder to start a new one), pick an environment, and send requests. Requests open in tabs; each tab keeps its own edits and last response. Drag requests and folders in the sidebar to move them. The theme follows your system, or pick light or dark in the top bar.
+
+Shortcuts: **Ctrl+K** go to a request by name, **Ctrl+N** new request, **Ctrl+Enter** send, **Ctrl+S** save the request back to its YAML file, **Ctrl+W** close the tab, **Ctrl+Tab** / **Ctrl+Shift+Tab** switch tabs.
+
+ Variables that requests extract (such as a login token) are kept for the rest of the session, so you can send requests one by one in order. The Runner tab runs the saved files the same way the CLI does: pick a **data file** (CSV or JSON) to run once per row, set iterations, a delay and retries, filter to **failures only**, **re-run failed** requests, and export HTML, JUnit or JSON reports. History keeps your last 500 sends (secrets masked): search it, send any entry again with one click, or tick two entries to compare their responses side by side.
+
+**Saved responses.** "Save as example" keeps a response under a name next to its request (`01-login.examples/200-ok.yaml`, committed with the collection); examples show in the sidebar under the request and open read-only, with "Compare with last response". "Save body…" writes a response body to a file exactly as received (PDFs, images and other binary bodies included), named from the server's `Content-Disposition` when it sends one. Each request's last response is kept in `.apitest/cache/` and shown again when you reopen it.
+
+**Auth, scripts and code.** The Auth tab has OAuth 2.0 (client credentials, or authorization code with PKCE: "Get new token" opens the provider's sign-in page in a window). The Scripts tab holds pre-request and post-response JavaScript ([docs/scripting.md](docs/scripting.md)); what scripts log shows in the response's Console tab. Click a folder (or the collection's name at the top of the sidebar) to open its page, like a request: **Overview** (a description), **Variables**, **Auth** and **Scripts** that apply to every request inside it; the chevron only folds the folder. The **</>** button next to Save turns the request into cURL, JavaScript fetch, Python requests, C# HttpClient or Go code, with secrets masked unless you tick "Show secrets".
+
+**Cookies and network.** Cookies that responses set are kept per environment and sent back to matching hosts, like a browser; **Cookies** in the top bar shows, edits and deletes them. **Settings** sets the proxy (system, custom with a bypass list, or none), TLS certificate checking, extra CA certificates and client certificates per host.
+
 ## Collection layout
 
 ```
 my-api/
-  collection.yaml          # name, shared variables, default auth
+  collection.yaml          # formatVersion, id, name, description, shared variables, default auth, scripts
   environments/
     local.yaml
     staging.yaml
   01-login.yaml            # a request
   users/                   # a folder
-    folder.yaml            # optional: display name, seq
+    folder.yaml            # optional: id, display name, seq, description, variables, auth and scripts for the folder
     01-create-user.yaml
     02-get-user.yaml
+  .apitest/                # this machine only, ignored by git (has its own .gitignore)
+    local.yaml             # local values, secrets, selected environment
+    cookies.json           # the app's cookie jars, one per environment
+    tokens.json            # OAuth 2.0 tokens the app fetched
 ```
 
 Requests run in file name order, so number-prefix the files. A `seq:` field inside a file overrides that order.
+
+Every collection, folder, request and environment has an `id` that never changes, even when the file is renamed or moved. Older files without ids still load: ids are derived from their paths until the next save writes them in.
 
 ### Request file
 
@@ -48,7 +74,7 @@ params:            # query string
   notify: "true"
 headers:
   X-Request-Id: "{{$uuid}}"
-auth:              # none | inherit (default) | bearer | basic | apikey
+auth:              # none | inherit (default) | bearer | basic | apikey | oauth2
   type: bearer
   token: "{{token}}"
 body:              # none | json | text | form | multipart
@@ -71,7 +97,17 @@ assert:
 extract:           # saved as variables for later requests
   userId: $.id
   location: header:Location
+scripts:           # JavaScript before and after the request (docs/scripting.md)
+  post: |
+    at.test('has an id', () => at.expect(at.response.json()).toHaveProperty('id'));
+options:
+  cookies: false   # don't send or store cookies for this request (default: true)
+  verifyTls: false # override the TLS setting for this request
 timeoutMs: 10000
+retries:           # send again after a network error or one of these statuses
+  count: 2         # (`retries: 2` alone retries network errors only)
+  delayMs: 500     # first wait; it doubles each time (at most 30 s)
+  statuses: [502, 503, 504]
 ```
 
 **Assertion operators:** `equals`, `notEquals`, `exists`, `contains`, `notContains`, `matches` (regex), `lt`, `lte`, `gt`, `gte`, `in`, `type` (`string`, `number`, `boolean`, `array`, `object`, `null`).
@@ -89,41 +125,140 @@ body:
   files: { file: ./fixtures/report.pdf }   # relative to the collection folder
 ```
 
+### OAuth 2.0
+
+```yaml
+auth:
+  type: oauth2
+  grant: client_credentials          # or authorization_code (PKCE)
+  tokenUrl: "{{baseUrl}}/oauth/token"
+  clientId: "{{clientId}}"
+  clientSecret: "{{clientSecret}}"   # keep it in an environment as a secret
+  scope: read write                  # optional; also audience
+  clientAuth: body                   # send the client credentials in the body instead of Basic auth
+  # authorization_code only:
+  authUrl: https://login.example.com/authorize
+  redirectUri: http://localhost:8765/callback
+```
+
+A token is fetched when a request first needs one, reused, and refreshed shortly before it expires (with the refresh token when the server gave one). Tokens are masked everywhere: responses, history, reports, snippets and logs. The app keeps them in `.apitest/tokens.json`; the CLI keeps them for the run. Authorization code needs a person to sign in, so it works in the app; the CLI explains that and fails the request. Put `auth` in `folder.yaml` or `collection.yaml` to use it for everything inside.
+
 ### Environment file
 
 ```yaml
+id: 0193f2c1-7c2e-7b1a-9d3e-5f0a1b2c3d4e
 name: staging
 variables:
-  baseUrl: https://staging.example.com
-  apiKey: "{{$env.STAGING_API_KEY}}"   # read from an OS environment variable (CI secrets)
-secrets:
-  - apiKey                             # masked in CLI output and reports
+  - key: baseUrl
+    value: https://staging.example.com
+  - key: apiKey
+    secret: true                 # the value is never written here
+    description: Ask the team lead
+  - key: debug
+    value: "false"
+    enabled: false               # ignored when resolving
 ```
+
+Each variable has a **shared value** (in this file, committed to git) and can have a **local value** on your machine, in `.apitest/local.yaml`, which wins over the shared one. Secrets only ever have a local value: saving an environment moves any secret value out of the shared file. In CI, pass secrets with `--var apiKey=...` or reference an OS variable as `{{$env.STAGING_API_KEY}}`.
+
+```yaml
+# .apitest/local.yaml   (created automatically, never committed)
+environments:
+  0193f2c1-7c2e-7b1a-9d3e-5f0a1b2c3d4e:   # by environment id
+    apiKey: sk_live_123
+    baseUrl: http://localhost:3000        # local value overrides the shared value
+collection:
+  token: eyJhbGci...
+activeEnvironment: 0193f2c1-7c2e-7b1a-9d3e-5f0a1b2c3d4e
+```
+
+The older format (`variables:` as a `key: value` map plus a `secrets:` list) still loads and is converted when saved.
 
 ### Variables
 
 Use `{{name}}` in URLs, headers, params, bodies, auth and assertion values. When the same name is defined in more than one place, the higher one in this list wins:
 
-1. values extracted during the run
-2. `--var key=value` on the CLI
-3. the environment
-4. `collection.yaml` variables
+1. values extracted during the run (or a single send in the app)
+2. the current row of a data file (data-driven runs, coming in a later milestone)
+3. `--var key=value` on the CLI
+4. the environment: local value if set, otherwise shared value
+5. folder variables (`folder.yaml`) of the folders the request is in, the closest folder first: local value if set, otherwise shared value
+6. `collection.yaml` variables: local value if set, otherwise shared value
+7. globals: this computer only, set in the app (**⚙ → Globals**), never written into a collection. The CLI doesn't read them.
 
-Built-in variables: `{{$uuid}}`, `{{$timestamp}}`, `{{$timestampMs}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$env.NAME}}`.
+Folder variables are for values that belong to one part of an API, for example a `resource: users` that every request in `users/` uses, or a different `apiVersion` for one folder. Like environment variables they have a shared value (committed) and a local value, and secret ones are only ever stored locally:
+
+```yaml
+# users/folder.yaml
+name: Users
+description: Create, read and delete users
+variables:
+  - key: resource
+    value: users
+  - key: adminKey
+    secret: true                 # the value stays in .apitest/local.yaml
+auth:
+  type: apikey
+  key: X-Admin-Key
+  value: "{{adminKey}}"
+scripts:
+  pre: { file: scripts/sign.js }
+```
+
+Built-in variables: `{{$uuid}}`, `{{$timestamp}}`, `{{$timestampMs}}`, `{{$isoTimestamp}}`, `{{$date:YYYY-MM-DD}}` (any mix of YYYY MM DD HH mm ss), `{{$randomInt}}`, `{{$randomString}}`, `{{$randomEmail}}`, `{{$env.NAME}}`.
+
+In the app, `{{variables}}` in the URL, params, headers, auth, body and assertions are green when they resolve and red when they don't (built-ins are blue). Hover one to see its value and where it comes from (secrets show as dots); type `{{` for suggestions. The **⚙ Variables** window edits globals, collection variables and environments, each with a shared and a local value.
 
 ## CLI
 
 ```bash
 apitest run ./my-api --env staging
 apitest run ./my-api -e local --folder users --bail
-apitest run ./my-api -e ci -r cli,junit,json -o reports/
+apitest run ./my-api -e ci -r cli,junit,json,html -o reports/
 apitest run ./my-api --var baseUrl=http://localhost:3000
+apitest run ./my-api -e local --data users.csv -r html     # once per row; columns are {{variables}}
+apitest run ./my-api -e local -n 5 --delay 200            # 5 iterations, 200 ms between requests
+apitest run ./my-api -e ci --retries 2 --retry-on 502,503 # retry flaky requests (backoff from 500 ms)
+apitest run ./my-api -e ci --save-responses ./responses   # every response body, byte for byte
+apitest run ./my-api -e staging --proxy http://proxy:8080 --ca corp-root.pem
+apitest run ./my-api -e local -k                          # self-signed test server
+apitest run ./my-api -e mtls --cert client.pfx --cert-passphrase "$PFX_PASS"
+apitest run ./my-api -e local --persist-vars              # keep what scripts set with at.environment.set
 
 apitest init ./my-api
 apitest import-curl "curl -X POST https://x.io/a -d '{\"a\":1}'" -o ./my-api/new.yaml
+
+apitest import my-api.postman_collection.json staging.postman_environment.json -o ./my-api
+apitest import openapi.yaml -o ./petstore
+apitest import prod.postman_environment.json -o ./my-api      # add environments to an existing collection
 ```
 
 Exit codes: `0` everything passed, `1` a test failed, `2` usage or config error.
+
+**Data-driven runs.** `--data` takes a CSV file (first line = column names; quote values that contain commas) or a JSON array of objects. The requests run once per row, and each column is a variable for that row, ranking above `--var`, the environment and the collection. Extracted values carry over from one iteration to the next. With `-n` larger than the number of rows, the rows repeat. Try it on the demo: `npm run demo:server`, then `npm run demo:run:data` (uses [examples/data/users.csv](examples/data/users.csv)).
+
+**Reports.** `-r html` writes `report.html`: one self-contained file with the totals, then every request (grouped by iteration) with its checks, the request and response as sent and received, and its console. Failed requests start open, and a "Failures only" switch hides the rest. Secret values are masked in every report.
+
+Without `--proxy`, the CLI uses `HTTPS_PROXY` / `HTTP_PROXY` and skips hosts listed in `NO_PROXY`. Cookies carry from one request to the next within a run (log in, then call), and are not kept after it. Redirects are followed (up to 10); `Authorization` and `Cookie` headers are not sent on to another host.
+
+## Exporting a collection
+
+In the desktop app, **Import / Export ▾ → Export collection…** (or right-click a folder → **Export folder…**) saves an **apitest bundle**: one `.apitest.json` file with the requests, folders, saved examples (binary bodies included) and the environments you pick. Opening it with Import rebuilds the same collection, with the same ids. Secret values and local values are never exported: secrets travel as empty variables.
+
+## Importing from Postman, OpenAPI and Swagger
+
+`apitest import` and the desktop app's **Import ▾** menu turn another tool's export into a new collection folder. Existing folders are never overwritten. The format is detected from the file contents.
+
+| Source | What you get |
+| --- | --- |
+| **apitest bundle** (`.apitest.json`, from Export) | The collection exactly as exported: same files, ids, examples and environments. |
+| **Postman collection v2.1 / v2.0** (Postman's "Export → Collection v2.1") | Folders, requests, headers, query and path variables, every body mode (raw, form, form-data, GraphQL), collection variables and auth. Folder-level auth is copied onto the requests that inherit it. Common test-script lines become assertions and extracts, for example `pm.response.to.have.status(201)`, `pm.expect(pm.response.code).to.be.oneOf([...])`, `pm.expect(jsonData.name).to.eql("Ram")` and `pm.environment.set("token", jsonData.token)`. |
+| **Postman environment** | An environment file. Variables of type `secret` stay secret. |
+| **OpenAPI 3.0 / 3.1, Swagger 2.0** (JSON or YAML) | One request per operation, in folders by tag (or by path segment when the spec has no tags). Path parameters become `{{variables}}`, request bodies come from the spec's examples or are generated from the schema, the first 2xx response becomes a status assertion, security schemes become auth, and each server in a multi-server spec becomes an environment. |
+
+Anything that can't be converted exactly is listed after the import: JavaScript that doesn't match a known pattern, pre-request scripts, OAuth flows (converted to a bearer token you set yourself), digest and AWS auth, binary bodies, and Postman dynamic variables other than `{{$guid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}` and `{{$randomInt}}`.
+
+Tested with the Petstore examples (Swagger 2 and OpenAPI 3), the GitHub REST API (1281 operations) and Stripe (612 operations).
 
 ### GitHub Actions
 
@@ -138,8 +273,8 @@ Exit codes: `0` everything passed, `1` a test failed, `2` usage or config error.
 
 ## Roadmap
 
-- **Phase 0 (done):** core engine and CLI.
-- **Phase 1:** Electron desktop app with a request builder, response viewer, collection tree, environment editor, history and runner.
-- **v1.1:** Postman and OpenAPI import, code snippets, cookie storage, OAuth2 client credentials.
-- **v1.2:** sandboxed JavaScript scripts, data-driven runs (CSV/JSON), retries, HTML reports.
+See [MVP.md](MVP.md) for the milestones.
+
+- **Done:** core engine and CLI; desktop app; Postman, OpenAPI and Swagger import; apitest bundle export; ids and shared/local variables (M1); tabs and shortcuts (M2); variable highlighting and globals (M3); saved examples and binary responses (M4); OAuth 2.0, cookies, proxy, TLS and client certificates, code snippets (M5); sandboxed JavaScript scripts with a console (M6); data-driven runs, iterations, retries and HTML reports (M7).
+- **Next:** importer and installer polish (M8), git integration (M9), shared workspaces on a self-hosted server (M10–M12).
 - **v2:** GraphQL, WebSocket, gRPC, contract tests, mock server, OS keychain for secrets.

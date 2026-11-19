@@ -1,0 +1,287 @@
+# apitest MVP spec
+
+The MVP combines Phase 1 (the desktop app), v1.1 and v1.2 into one release. It is local-first: one person needs no server. Teams can share workspaces inside the app through a self-hosted sync server (M10–M12), which is part of this release. The data model is designed so that this needs no file migration and no engine rewrite.
+
+Read with `CLAUDE.md`, which covers the architecture and decisions that are already settled.
+
+---
+
+## 1. Scope
+
+### In the MVP
+| Area | Features |
+|---|---|
+| Desktop app | Collection sidebar, request editor, response viewer, runner panel, history, settings |
+| Variables | Global, collection and environment variables (with shared and local values), secrets, autocomplete, highlighting of unresolved variables |
+| Saved responses | Save a response as a named example, save the response body to a file, keep the last response for each request |
+| Auth | None, inherit, Bearer, Basic, API key, OAuth2 (client credentials; authorization code with PKCE) |
+| Scripts | Sandboxed JavaScript that runs before the request and after the response, at collection, folder and request level |
+| Running | Collection and folder runs, data-driven runs (CSV/JSON), iterations, delays, retries, bail |
+| Network | Cookie storage, HTTP/HTTPS proxy, option to skip TLS verification, client certificates, timeouts |
+| Output | JUnit, JSON and HTML reports; code snippets (cURL, JS fetch, Python requests, C# HttpClient, Go) |
+| Import | Postman v2.1 and Swagger/OpenAPI. **Being built separately**; see §7 for what it must output |
+| CLI | Everything above, headless |
+
+### Collaboration
+- **Shared workspaces inside the app (M10–M12):** a team opens the same workspace from the app, sees each other's changes live, with roles. It runs on a sync server the company hosts itself (Docker). This is part of the MVP and the release comes after it (§8, option B).
+- **Through git (M9):** a smaller alternative for teams that keep collections in a repository (§8, option A).
+
+### Later (v2)
+Comments, GraphQL, WebSocket, gRPC, mock server, contract tests, OS keychain. §8 explains how the MVP prepares for collaboration.
+
+---
+
+## 2. Collaboration-ready decisions (build these into the MVP now)
+
+1. **Stable IDs.** Every collection, folder, request, environment and example gets an `id` (UUID v7, which sorts by time) when it is created, and it never changes. Renaming or moving a file keeps the ID. A sync server merges by ID, not by path.
+2. **Shared and local values.** Variables have a *shared value* (stored in files, committed to git, synced later) and a *local value* (stored on this machine only, never committed or synced). Secrets are only ever local. This is the most important rule for team use. Get it right now.
+3. **Storage interface.** The UI and runner only talk to a `WorkspaceStore` interface (§6). The MVP has one implementation, `FileStore` (YAML on disk). A `RemoteStore` (HTTP plus WebSocket to a sync server) can be added later without UI changes.
+4. **Format version.** `collection.yaml` gets `formatVersion: 1`. Loaders migrate older versions in memory and on save.
+5. **Change events.** `FileStore` emits typed events (`request.updated`, `env.updated`, ...) when files change on disk (chokidar). The UI already reacts to these, so live updates from teammates later arrive through the same path.
+6. **No secrets in shared files.** Sending a request never writes local values, cookies, tokens or history into collection files.
+
+---
+
+## 3. Variables
+
+### Scopes, highest priority first
+1. **Runtime**: set by scripts (`at.variables.set`) or by `extract`. Lasts for one send or one run.
+2. **Data row**: current row of the CSV/JSON data file in a data-driven run.
+3. **CLI `--var`** overrides.
+4. **Environment**: the active environment's local value if set, otherwise its shared value.
+5. **Collection**: local value if set, otherwise shared value.
+6. **Global**: per machine, in the app settings. Not shared.
+
+Dynamic variables stay as they are: `{{$uuid}}`, `{{$timestamp}}`, `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$env.NAME}}`. Add `{{$randomEmail}}`, `{{$randomString}}` and `{{$date:YYYY-MM-DD}}`.
+
+### File format
+
+```yaml
+# environments/staging.yaml   (shared, committed)
+id: 0193f2c1-...
+name: staging
+variables:
+  - key: baseUrl
+    value: https://staging.example.com
+  - key: apiKey
+    secret: true          # value is never written here
+    description: Ask the team lead
+  - key: debug
+    value: "false"
+    enabled: false
+```
+
+```yaml
+# .apitest/local.yaml   (local only, git-ignored, created automatically)
+environments:
+  0193f2c1-...:           # by environment id
+    apiKey: sk_live_123
+    baseUrl: http://localhost:3000   # local value overrides the shared value
+collection:
+  token: eyJhbGci...
+activeEnvironment: 0193f2c1-...
+```
+
+Collection variables use the same list form in `collection.yaml` under `variables:`. The loader still accepts the old `key: value` map, read as shared values.
+
+### Behaviour
+- When a script or `extract` sets an environment or collection variable, **the app** writes it to the local value, which persists. **The CLI** keeps it in memory only, unless `--persist-vars` is passed.
+- There is a "Copy local value to shared value" action for each variable. It is never available for secrets.
+- **Editor UI:** a table with columns Enabled, Key, Shared value, Local value, Secret, Description. A "Reset local values" button clears them.
+- **Request editor:**
+  - `{{var}}` placeholders are highlighted green when they resolve and red when they don't.
+  - Hovering shows the value and which scope it came from.
+  - Typing `{{` opens autocomplete.
+- Secrets are masked everywhere: the UI (with an eye toggle), history, reports, saved examples, code snippets and console logs.
+
+---
+
+## 4. Saved responses
+
+### 4a. Examples (shared, committed)
+"Save as example" in the response viewer stores the request as sent and the response, under a name.
+
+```
+users/
+  01-create-user.yaml
+  01-create-user.examples/
+    201-created.yaml
+    400-missing-email.yaml
+    large-export.body.json      # body stored next to the example when > 256 KB or binary
+```
+
+```yaml
+# 01-create-user.examples/201-created.yaml
+id: 0193f2c9-...
+name: 201 Created
+savedAt: 2026-11-17T10:00:00Z
+request:                 # resolved request with secrets masked
+  method: POST
+  url: https://staging.example.com/users
+  headers: { Content-Type: application/json }
+  body: '{"name":"Ram","email":"ram@example.com"}'
+response:
+  status: 201
+  headers: { content-type: application/json }
+  timeMs: 84
+  body: |
+    { "id": 7, "name": "Ram" }
+  # or: bodyFile: large-export.body.json
+```
+
+- Examples show in the sidebar under their request. They open read-only with a "Compare with last response" action.
+- They are kept and passed through by the Postman and OpenAPI importers (§7).
+- Later, the mock server and API docs will use them.
+
+### 4b. Save body to file
+"Save response body…" opens a native save dialog. The default file name comes from `Content-Disposition`, or from the request name plus an extension based on the content type. Binary bodies (PDF, images, zip) are saved byte for byte. The CLI equivalent is `--save-responses <dir>`, which writes one file per request.
+
+### 4c. Last response and history (local only)
+- The last response for each request is kept in `.apitest/cache/` and shown again when the request is reopened.
+- History lives in the app's user-data folder: the last 500 sends, searchable, with one-click re-send.
+- History can compare any two responses (side-by-side JSON diff).
+- Response bodies over 5 MB are truncated in history.
+
+---
+
+## 5. Remaining MVP features
+
+### Auth (collection, folder and request level; `inherit` walks up the tree)
+- **OAuth2 client credentials:** token URL, client ID and secret, scope. The token is cached locally and refreshed automatically before it expires.
+- **OAuth2 authorization code + PKCE:** opens an Electron window to sign in and catches the redirect. Tokens are stored as local values only. The CLI supports client credentials only.
+
+### Scripts (v1.2)
+- **Where scripts go:** `scripts: { pre: "...", post: "..." }` in request, folder and collection files. Inline code or `file: ./scripts/x.js`.
+- **Run order:** collection pre, folder pre, request pre, then send, then request post, folder post, collection post.
+- **Sandbox:** QuickJS through `quickjs-emscripten`, not `node:vm`, which is not a security boundary.
+  - Limits: no file system or network access, a 5-second time limit, a 64 MB memory limit.
+  - The same sandbox runs in the app's main process and in the CLI.
+- **API, kept small and documented in `docs/scripting.md`:**
+  - Variables: `at.variables.get/set`, `at.environment.get/set`, `at.collection.get/set`.
+  - Request (pre scripts can change it): `at.request` (method, url, headers, body).
+  - Response: `at.response` (status, headers, `json()`, `text()`, `timeMs`).
+  - Tests: `at.test(name, fn)` and `at.expect(x)`, with `toBe`, `toEqual`, `toContain`, `toMatch`, `toBeGreaterThan`, `toBeLessThan`, `toHaveProperty`, `toBeType`.
+  - Logging: `console.log`, shown in a console panel.
+  - Helpers: `at.uuid()`, `at.base64`, `at.crypto.hmacSha256/sha256` (for signing APIs).
+- Script test results appear next to the declarative assertions and count toward pass/fail.
+
+### Runner (v1.2)
+- **Data-driven runs:** `--data users.csv` or a JSON array. Each row becomes the "data row" variable scope (§3), and the collection runs once per row.
+- **Options:** `--iterations N`, `--delay ms`, and a `retries:` setting (request or run level) for network errors and listed status codes, with backoff.
+- **Run panel:** live progress, filter to failures, re-run only the failed requests, export reports.
+- **Reports:** JUnit, JSON, plus a self-contained **HTML report** with collapsible requests, assertions, and masked request and response details.
+
+### Network (v1.1)
+- **Cookies:** storage for each environment, kept local. A cookie viewer and editor. Cookies are sent automatically for matching domains, and this can be turned off per request.
+- **Proxy:** system proxy, or a custom HTTP/HTTPS proxy with a bypass list (undici `ProxyAgent`).
+- **TLS:** a global "Verify TLS certificates" toggle with a per-request override, custom CA certificates, and client certificates per host (PFX or PEM).
+
+### Developer conveniences
+- **Code snippets:** cURL, JavaScript fetch, Python requests, C# HttpClient, Go net/http. Generated from the resolved request with secrets masked by default.
+- **Keyboard shortcuts:** Ctrl+Enter sends, Ctrl+S saves, Ctrl+N new request, Ctrl+K quick-open search.
+- **Tabs:** multiple open requests, with a dirty indicator for unsaved changes.
+- **Theme:** dark and light.
+
+---
+
+## 6. Core API changes (do these first, in `packages/core`)
+
+```ts
+interface WorkspaceStore {
+  open(root: string): Promise<Collection>;
+  saveRequest(item: RequestItem): Promise<void>;
+  moveItem(id: string, newParentPath: string): Promise<void>;
+  deleteItem(id: string): Promise<void>;
+  saveFolder(folder: FolderItem): Promise<void>;
+  saveEnvironment(env: Environment): Promise<void>;
+  saveCollectionMeta(meta: CollectionMeta): Promise<void>;
+  saveExample(requestId: string, ex: SavedExample): Promise<void>;
+  deleteExample(requestId: string, exampleId: string): Promise<void>;
+  getLocalState(): Promise<LocalState>;            // .apitest/local.yaml
+  setLocalState(patch: Partial<LocalState>): Promise<void>;
+  on(event: StoreEvent['type'], cb: (e: StoreEvent) => void): () => void;
+}
+```
+
+- Add `id` to `Collection`, `FolderItem`, `RequestDef`, `Environment`. The loader fills in missing IDs and writes them back on the next save.
+- Change `Environment.variables` to `Variable[]`, where `Variable` is `{ key, value?, secret?, enabled?, description? }`. Keep reading the old map form.
+- `VariableScope` gains the data-row layer and local-over-shared resolution, and reports which scope each value came from (needed for hover).
+- `runRequest` gains a script hook (`ScriptRunner` interface), a cookie jar, retries, proxy and TLS options.
+- New modules:
+  - `scripts/` (QuickJS sandbox and `at` API)
+  - `cookies.ts` (tough-cookie)
+  - `oauth2.ts`
+  - `snippets/`
+  - `reporters/html.ts`
+  - `data.ts` (CSV/JSON readers)
+  - `store/file-store.ts`
+  - `local-state.ts`
+- **Hard requirement:** every existing test keeps passing, and the old YAML files still load.
+
+---
+
+## 7. Importer contract (for the Postman/Swagger work in the other folder)
+
+The import code being built separately must:
+- Output the core types (`Collection`, `RequestDef`, `Environment`, `SavedExample`) and write through `WorkspaceStore` (or `saveRequest`/`saveEnvironment` until the store exists). It must not write its own YAML.
+- **Postman v2.1** mapping:
+  - Collection variables go to `collection.yaml` variables.
+  - Environments (a separate export file) go to `environments/*.yaml`. Values of Postman `secret` variables go to the local state only.
+  - Saved responses become examples.
+  - Folders become folders. `auth` maps to the matching auth type, with an `inherit` fallback.
+  - `event` scripts go into `scripts.pre`/`scripts.post` unchanged, marked `# imported from Postman: review`. `pm.*` calls are **not** converted automatically in the MVP. A small `pm` compatibility layer is a candidate for after the MVP.
+- **Swagger 2 / OpenAPI 3** mapping:
+  - One folder per tag and one request per operation.
+  - `servers[0]` becomes `{{baseUrl}}`.
+  - Path parameters become `{{param}}`.
+  - Example request bodies are generated from schema examples or defaults.
+  - Response examples become saved examples.
+  - Security schemes map to auth.
+- Give every imported item a fresh `id`. Keep the source ID in `meta.importedFrom` so re-importing can update items instead of duplicating them.
+- Report anything it can't convert in an import summary instead of failing.
+
+When that work is merged, its code goes in `packages/core/src/importers/`, and its tests in `packages/core/test/importers/` with fixture files.
+
+---
+
+## 8. Team collaboration
+
+**Option A: git-based (works today, nothing to deploy).** The team keeps the collection folder in a shared repo. Shared values, examples and scripts are committed. Local values and secrets stay on each machine. The MVP adds git support in the app in M9 (status, conflict detection, a check that nothing local is committed); it does not run git commands for you.
+
+Option B below is planned as M10–M12 (§9), inside the MVP.
+
+**Option B: self-hosted sync server (in the MVP, M10–M12).** Shared workspaces inside the app. Self-hosted only: each company runs its own server; there is no central hosted service.
+- **Stack:** `apps/server`, a Node service (Fastify) with Postgres and WebSocket, shipped as a Docker image.
+- **Data:** workspaces, members, and roles (owner, editor, viewer).
+- **Sync:** collections are stored as documents keyed by ID. `RemoteStore` plugs into the same `WorkspaceStore` interface, and edits stream as the same `StoreEvent`s the UI already handles. Conflicts are resolved last-writer-wins per item, plus an edit lock while someone is editing a request.
+- **Secrets:** never stored on the server. Optionally shared through a team vault later.
+- **Sign-in:** email/password plus optional OIDC (Google, Microsoft) for teams.
+- **Also enables:** shared run history, scheduled runs (monitors), comments, and a read-only web view of the docs.
+
+**Deployment:** a Docker Compose setup with server, Postgres and Caddy (TLS). It can run on a single small VM or a company server. The desktop app connects by workspace URL plus sign-in.
+
+---
+
+## 9. Milestones (build in this order; each must leave tests passing)
+
+| # | Milestone | Done when |
+|---|---|---|
+| M1 | Core model upgrade (§6): IDs, the new variable model, local state, `FileStore`, change events | Old collections load; local values never appear in shared files (there is a test for this) |
+| M2 | Electron shell (electron-vite + React), IPC, sidebar, tabs, request editor, response viewer, send | You can open `examples/demo-collection`, edit and save a request, send it and view the response |
+| M3 | Variable editors (environment and collection), autocomplete and highlighting, globals, secrets masking | Switching environments changes resolved values; secrets are masked everywhere |
+| M4 | Saved examples, save body to file, last response cache, history and compare | Examples round-trip; a PDF body saves byte-identical |
+| M5 | Auth (OAuth2), cookies, proxy and TLS settings, code snippets | The OAuth2 client credentials token auto-refreshes in the demo server tests |
+| M6 | Scripts sandbox and `at` API, console panel | Pre-script signing and post-script tests work in both the app and the CLI; an infinite loop is stopped at 5 s |
+| M7 | Runner panel, data-driven runs, retries, HTML report, CLI flags | `apitest run --data users.csv -r html` produces a correct report |
+| M8 | Merge the importers (§7), Windows installer (electron-builder NSIS), first-run onboarding | Postman sample collection and petstore OpenAPI import cleanly; installer works on Windows 10/11 |
+| M9 | Team collaboration through git (§8, option A): git status in the app (changed, new and deleted files per collection), refresh after pull, merge-conflict detection with a clear message per file, a "commit check" that local values and secrets are not in any shared file, and a team setup guide | Two clones of one repo: edits made in one show up in the other after `git pull`, without restarting; a YAML file with conflict markers is reported (not silently skipped) |
+
+### Shared workspaces (§8, option B; part of the MVP, the release follows M12)
+
+| # | Milestone | Done when |
+|---|---|---|
+| M10 | Sync server (`apps/server`): Fastify + Postgres + WebSocket, Docker Compose with Caddy; workspaces, members, sign-in (email/password, optional OIDC); collections stored as items keyed by id, with an explicit parent id and sort order | A workspace can be created, a member invited, and a collection uploaded and downloaded intact (same ids) through the API |
+| M11 | `RemoteStore` behind `WorkspaceStore` in the app; open a workspace by URL; live updates over WebSocket as `StoreEvent`s; last-writer-wins per item, plus an edit lock while someone edits a request; secrets and local values stay on each machine | Two app instances on one workspace see each other's saves within a second; an edit to a request locked by someone else is refused with their name |
+| M12 | Roles (owner, editor, viewer) enforced on the server; presence (who is viewing a request); shared run history; moving a git-based collection into a workspace and back (export/import bundle) | A viewer cannot save; a collection moved into a workspace and back out keeps its ids and passes its runs |
+
+For the demo server (`examples/demo-server.mjs`), add an OAuth2 token endpoint, a cookie login, a binary download (PDF) and an HMAC-signed endpoint, so that M4–M6 have real end-to-end tests.

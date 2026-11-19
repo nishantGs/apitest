@@ -1,6 +1,8 @@
 name: Demo API
 variables:
   baseUrl: http://localhost:4010
+  # A data file (examples/data/users.csv) replaces this per iteration
+  fullName: Ram
 # Every request inherits this unless it sets its own auth
 auth:
   type: bearer

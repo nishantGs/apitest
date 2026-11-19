@@ -20,7 +20,8 @@ export function toJUnit(summary: RunSummary, secrets: string[] = []): string {
   for (const r of summary.results) {
     const time = ((r.response?.timeMs ?? 0) / 1000).toFixed(3);
     const classname = xmlEscape((r.path ?? r.name).replace(/\.ya?ml$/, '').replace(/\//g, '.'));
-    lines.push(`    <testcase classname="${classname}" name="${xmlEscape(r.name)}" time="${time}">`);
+    const name = r.iteration === undefined ? r.name : `${r.name} [iteration ${r.iteration + 1}]`;
+    lines.push(`    <testcase classname="${classname}" name="${xmlEscape(name)}" time="${time}">`);
     if (r.error) {
       lines.push(`      <error message="${xmlEscape(maskSecrets(r.error, secrets))}"/>`);
     } else {
@@ -32,7 +33,11 @@ export function toJUnit(summary: RunSummary, secrets: string[] = []): string {
         );
       }
     }
-    const out = [`${r.request.method} ${r.request.url}`, r.response ? `${r.response.status} ${r.response.statusText}` : ''].join('\n');
+    const out = [
+      `${r.request.method} ${r.request.url}`,
+      r.response ? `${r.response.status} ${r.response.statusText}` : '',
+      r.attempts ? `Sent ${r.attempts} times (retries)` : '',
+    ].filter(Boolean).join('\n');
     lines.push(`      <system-out>${xmlEscape(maskSecrets(out, secrets))}</system-out>`);
     lines.push('    </testcase>');
   }

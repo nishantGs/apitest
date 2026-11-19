@@ -1,0 +1,13 @@
+appId: dev.apitest.desktop
+productName: apitest
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+win:
+  target: nsis
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true

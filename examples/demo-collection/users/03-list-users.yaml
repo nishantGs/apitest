@@ -10,4 +10,4 @@ assert:
   - jsonpath: $.data.length
     gte: 1
   - jsonpath: $.data[*].name
-    contains: Ram
+    contains: "{{fullName}}"
