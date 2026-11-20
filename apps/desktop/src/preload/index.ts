@@ -79,6 +79,26 @@ const api: DesktopApi = {
 
   saveFolderSettings: (root, path, settings) => invoke(IPC.folderSettingsSave, root, path, settings),
   saveCollectionSettings: (root, settings) => invoke(IPC.collectionSettingsSave, root, settings),
+
+  getAccount: () => invoke(IPC.accountGet),
+  setAccountServer: (server) => invoke(IPC.accountSetServer, server),
+  signIn: (email, password) => invoke(IPC.accountSignIn, email, password),
+  register: (input) => invoke(IPC.accountRegister, input),
+  signInWithProvider: (provider) => invoke(IPC.accountProviderSignIn, provider),
+  cancelSignIn: () => invoke(IPC.accountCancelSignIn),
+  signOut: () => invoke(IPC.accountSignOut),
+
+  listWorkspaces: () => invoke(IPC.workspacesList),
+  getWorkspace: (id) => invoke(IPC.workspaceGet, id),
+  createWorkspace: (name) => invoke(IPC.workspaceCreate, name),
+  joinWorkspace: (link) => invoke(IPC.workspaceJoin, link),
+  inviteToWorkspace: (workspaceId, email, role) => invoke(IPC.workspaceInvite, workspaceId, email, role),
+  withdrawInvitation: (workspaceId, invitationId) => invoke(IPC.workspaceInvitationWithdraw, workspaceId, invitationId),
+  setMemberRole: (workspaceId, userId, role) => invoke(IPC.workspaceMemberRole, workspaceId, userId, role),
+  removeMember: (workspaceId, userId) => invoke(IPC.workspaceMemberRemove, workspaceId, userId),
+  uploadToWorkspace: (root, workspaceId, force) => invoke(IPC.workspaceUpload, root, workspaceId, force),
+  openWorkspaceCollection: (workspaceId, collectionId) => invoke(IPC.workspaceOpenCollection, workspaceId, collectionId),
+  syncStatus: (root) => invoke(IPC.syncStatus, root),
 };
 
 contextBridge.exposeInMainWorld('api', api);

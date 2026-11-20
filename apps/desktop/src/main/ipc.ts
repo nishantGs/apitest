@@ -95,11 +95,14 @@ import {
   type SendArgs,
   type SnippetArgs,
   type TokenStatus,
+  type WorkspaceRoleName,
 } from '../shared/ipc.js';
 import { addHistory, clearHistory, getHistoryEntry, getSettings, listHistory, readHistoryBody, updateSettings } from './store.js';
 import { cacheLastResponse, readCachedBody, readLastResponse, recall, remember } from './responses.js';
 import { cookieJar, defaultNetworkSettings, networkOptions, resetCookieJar, saveCookieJar, tokenStore } from './net-settings.js';
 import { signIn } from './oauth-window.js';
+import { cancelSignIn, getAccount, register, setServer, signInWithPassword, signInWithProvider, signOut } from './account.js';
+import * as ws from './workspaces.js';
 
 /** Only folders the user picked (or reopened from settings) may be touched. */
 const allowedRoots = new Set<string>();
@@ -324,6 +327,48 @@ function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEv
 }
 
 export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
+  // ----- sync server account (M11) -----
+  handle(IPC.accountGet, () => getAccount());
+  handle(IPC.accountSetServer, (_e, server: string) => setServer(server));
+  handle(IPC.accountSignIn, (_e, email: string, password: string) => signInWithPassword(email, password));
+  handle(IPC.accountRegister, (_e, input: { email: string; password: string; name?: string; invitation?: string }) => register(input ?? { email: '', password: '' }));
+  handle(IPC.accountProviderSignIn, async (_e, provider: string) => {
+    const info = await signInWithProvider(provider);
+    // The browser had the focus; bring the app back.
+    const win = getWindow();
+    if (win) {
+      if (win.isMinimized()) win.restore();
+      win.focus();
+    }
+    return info;
+  });
+  handle(IPC.accountCancelSignIn, () => cancelSignIn());
+  handle(IPC.accountSignOut, () => signOut());
+
+  // ----- workspaces (M11) -----
+  handle(IPC.workspacesList, () => ws.listWorkspaces());
+  handle(IPC.workspaceGet, (_e, id: string) => ws.getWorkspace(id));
+  handle(IPC.workspaceCreate, (_e, name: string) => ws.createWorkspace(name));
+  handle(IPC.workspaceJoin, (_e, link: string) => ws.joinWorkspace(link));
+  handle(IPC.workspaceInvite, (_e, wid: string, email: string, role: WorkspaceRoleName) => ws.invite(wid, email, role));
+  handle(IPC.workspaceInvitationWithdraw, (_e, wid: string, iid: string) => ws.withdrawInvitation(wid, iid));
+  handle(IPC.workspaceMemberRole, (_e, wid: string, uid: string, role: WorkspaceRoleName) => ws.setMemberRole(wid, uid, role));
+  handle(IPC.workspaceMemberRemove, (_e, wid: string, uid: string) => ws.removeMember(wid, uid));
+  handle(IPC.workspaceUpload, (_e, root: string, wid: string, force?: boolean) => ws.uploadCollection(checkRoot(root), wid, { force: force === true }));
+  handle(IPC.syncStatus, (_e, root: string) => ws.syncStatus(checkRoot(root)));
+  handle(IPC.workspaceOpenCollection, async (_e, wid: string, cid: string) => {
+    const opts: Electron.OpenDialogOptions = {
+      title: 'Put the shared collection inside this folder',
+      defaultPath: app.getPath('documents'),
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const win = getWindow();
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || !res.filePaths[0]) return null;
+    // Always a new folder inside the chosen one, never an existing collection.
+    return allowRoot(await ws.openCollection(wid, cid, res.filePaths[0]));
+  });
+
   handle(IPC.settingsGet, async () => {
     const s = await getSettings();
     if (s.lastCollection && existsSync(s.lastCollection)) allowRoot(s.lastCollection);

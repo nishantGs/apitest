@@ -51,6 +51,12 @@ export function KeyValueEditor({ value, onChange, keyPlaceholder = 'Key', valueP
 
   return (
     <table className="kv">
+      {/* Fixed column widths (table-layout: fixed): a long key or value scrolls inside its own field instead of widening the table. */}
+      <colgroup>
+        <col className="kv-key-col" />
+        <col />
+        <col className="kv-actions-col" />
+      </colgroup>
       <tbody>
         {shown.map((row, i) => {
           const isNew = i === rows.length;

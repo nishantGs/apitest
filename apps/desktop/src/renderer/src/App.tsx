@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Collection, CollectionItem, FolderItem, RequestDef, RequestItem, RequestResult, Variable } from '@apitest/core';
-import type { HistoryEntry, ImportOutcome, ImportPreview, ImportTarget, OnboardingState } from '@shared/ipc';
+import type { AccountInfo, SyncStatus, HistoryEntry, ImportOutcome, ImportPreview, ImportTarget, OnboardingState } from '@shared/ipc';
 import { Sidebar, type TreeAction } from './components/Sidebar';
 import { RequestEditor } from './components/RequestEditor';
 import { ResponseViewer } from './components/ResponseViewer';
@@ -18,6 +18,8 @@ import { PromptDialog, type PromptState } from './components/Modal';
 import { SnippetDialog } from './components/SnippetDialog';
 import { CookiesDialog } from './components/CookiesDialog';
 import { SettingsDialog } from './components/SettingsDialog';
+import { AccountDialog } from './components/AccountDialog';
+import { WorkspacesDialog } from './components/WorkspacesDialog';
 import { GettingStarted } from './components/GettingStarted';
 import { FolderPage } from './components/FolderPage';
 import {
@@ -99,7 +101,11 @@ export function App() {
     setOnboarding(onboardingRef.current);
     void api.updateOnboarding({ dismissed: true }).catch(() => undefined);
   };
-  const [modal, setModal] = useState<'env' | 'curl' | 'quick' | 'cookies' | 'settings' | null>(null);
+  const [modal, setModal] = useState<'env' | 'curl' | 'quick' | 'cookies' | 'settings' | 'account' | 'workspaces' | null>(null);
+  /** The sync-server account (who is signed in where); the token stays in the main process. */
+  const [account, setAccount] = useState<AccountInfo | null>(null);
+  /** Whether the open collection is shared in a workspace (.apitest/sync.json + the server). */
+  const [sync, setSync] = useState<SyncStatus | null>(null);
   const [snippetFor, setSnippetFor] = useState<SnippetState | null>(null);
   const [moving, setMoving] = useState<MoveState | null>(null);
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
@@ -127,7 +133,24 @@ export function App() {
 
   useEffect(() => {
     void api.getGlobals().then(setGlobals).catch(() => undefined);
+    void api.getAccount().then(setAccount).catch(() => undefined);
   }, []);
+
+  // Is the open collection shared in a workspace? Checked when it opens and when the account changes.
+  const openRoot = collection?.root;
+  const accountUserId = account?.user?.id;
+  useEffect(() => {
+    setSync(null);
+    if (!openRoot) return;
+    let live = true;
+    void api
+      .syncStatus(openRoot)
+      .then((s) => live && setSync(s))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [openRoot, accountUserId]);
 
   // Refs for async code that must see the latest state.
   const tabsRef = useRef(tabs);
@@ -733,12 +756,50 @@ export function App() {
     </button>
   );
 
+  const signedIn = !!account?.user;
+  const accountButton = (
+    <button
+      className="account-btn"
+      onClick={() => setModal('account')}
+      title={signedIn ? `Signed in as ${account!.user!.email} on ${account!.server}` : 'Sign in to your team’s sync server'}
+      aria-label="Account"
+    >
+      <span className={`dot ${signedIn && !account?.offline ? 'on' : ''}`} aria-hidden />
+      {signedIn ? account!.user!.name || account!.user!.email : 'Sign in'}
+    </button>
+  );
+  const accountDialog = modal === 'account' && <AccountDialog onClose={() => setModal(null)} onChange={setAccount} />;
+  const workspacesButton = (
+    <button
+      className={`workspaces-btn ${sync?.linked ? 'linked' : ''}`}
+      onClick={() => setModal('workspaces')}
+      title={sync?.linked ? `Shared in ${sync.workspaceName ?? 'a workspace'}${sync.problem ? ` (${sync.problem})` : ''}` : 'Workspaces: share collections with your team'}
+    >
+      {sync?.linked ? `☁ ${sync.workspaceName ?? 'Shared'}` : 'Workspaces'}
+    </button>
+  );
+  const workspacesDialog = modal === 'workspaces' && (
+    <WorkspacesDialog
+      account={account}
+      open={collection ? { root: collection.root, id: collection.id, name: collection.name, dirty: anyDirty } : undefined}
+      onClose={() => setModal(null)}
+      onSignIn={() => setModal('account')}
+      onOpenRoot={(root) => void openRecent(root)}
+      onStatus={setSync}
+      notify={notify}
+    />
+  );
+
   // ----- render -----
 
   if (!collection) {
     return (
       <div className="welcome">
-        <div className="welcome-theme">{themeButton}</div>
+        <div className="welcome-theme">
+          {workspacesButton}
+          {accountButton}
+          {themeButton}
+        </div>
         <h1>apitest</h1>
         <p className="muted">API tests as plain YAML files you keep in git.</p>
         {startupDone && (
@@ -777,6 +838,8 @@ export function App() {
           </>
         )}
         {importDialog}
+        {accountDialog}
+        {workspacesDialog}
         {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div>}
       </div>
     );
@@ -869,6 +932,8 @@ export function App() {
         <button onClick={() => setModal('settings')} title="Settings: proxy, TLS, certificates">
           Settings
         </button>
+        {workspacesButton}
+        {accountButton}
         {themeButton}
       </header>
 
@@ -1035,6 +1100,8 @@ export function App() {
         />
       )}
       {modal === 'settings' && <SettingsDialog onClose={() => setModal(null)} onSaved={() => notify('Settings saved')} />}
+      {accountDialog}
+      {workspacesDialog}
       {importDialog}
       {prompt && <PromptDialog state={prompt} onDone={() => setPrompt(null)} />}
       {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div>}

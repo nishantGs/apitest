@@ -116,4 +116,15 @@ create table items (
 create index items_parent on items (workspace_id, collection_id, parent_id);
 create index items_version on items (workspace_id, collection_id, version)
 `,
+  // M11a: app sign-in through the browser, finished by polling (no listener in the app).
+  // The app holds the poll token; the browser only ever sees the provider's URL and state.
+  `
+create table oidc_polls (
+  poll_hash text primary key,
+  user_id uuid references users(id) on delete cascade,
+  error text,
+  expires_at timestamptz not null
+);
+alter table oidc_states add column poll_hash text
+`,
 ];

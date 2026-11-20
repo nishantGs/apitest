@@ -3,9 +3,8 @@ import type { Collection } from '../types.js';
 import { collectionToItems, writeItemsToFolder, type SyncItem } from './items.js';
 
 /*
- * Client for the self-hosted sync server (apps/server). Used by tests now
- * and by the desktop app's RemoteStore later (M11). Node-only, like the rest
- * of core: in the app it runs in the main process.
+ * Client for the self-hosted sync server (apps/server). Used by the desktop
+ * app's main process (M11) and by tests. Node-only, like the rest of core.
  */
 
 export type WorkspaceRole = 'owner' | 'editor' | 'viewer';
@@ -36,6 +35,21 @@ export interface Invitation {
   role: WorkspaceRole;
   expiresAt: string;
   acceptedAt?: string | null;
+}
+
+/** An invitation as seen before accepting it. */
+export interface InvitationInfo {
+  workspace: { id: string; name: string };
+  email: string;
+  role: WorkspaceRole;
+  invitedBy: string | null;
+  expiresAt: string;
+}
+
+export interface SignInOptions {
+  password: boolean;
+  signup: 'invite' | 'open';
+  oidc: { id: string; name: string }[];
 }
 
 export interface RemoteCollectionSummary {
@@ -117,6 +131,54 @@ export class SyncClient {
     return res.user;
   }
 
+  /** What the server offers for sign-in: passwords, signup mode, OIDC providers (Google, Microsoft, ...). */
+  providers(): Promise<SignInOptions> {
+    return this.call('GET', '/auth/providers');
+  }
+
+  health(): Promise<{ ok: boolean; version: string; database: string }> {
+    return this.call('GET', '/health');
+  }
+
+  /**
+   * Starts a browser sign-in with a provider for an app: `url` is opened in
+   * the browser; `pollToken` stays in the app and is passed to
+   * pollProviderSignIn. No listener on this machine is needed.
+   */
+  startProviderSignIn(provider: string): Promise<{ url: string; pollToken: string; expiresAt: string }> {
+    return this.call('POST', `/auth/oidc/${enc(provider)}/app-start`);
+  }
+
+  /** Undefined while the person is still in the browser; their user (and a session) once they are done. */
+  async pollProviderSignIn(pollToken: string): Promise<SyncUser | undefined> {
+    const res = await this.call<{ status: 'pending' } | { status: 'done'; user: SyncUser; token: string }>('POST', '/auth/oidc/poll', { pollToken });
+    if (res.status !== 'done') return undefined;
+    this.token = res.token;
+    return res.user;
+  }
+
+  /**
+   * The whole browser sign-in: starts it, hands the URL to `openUrl` (the
+   * system browser), then polls until it finishes, fails, times out or is
+   * aborted.
+   */
+  async signInWithProvider(
+    provider: string,
+    openUrl: (url: string) => void | Promise<void>,
+    opts: { intervalMs?: number; signal?: AbortSignal } = {},
+  ): Promise<SyncUser> {
+    const { url, pollToken, expiresAt } = await this.startProviderSignIn(provider);
+    await openUrl(url);
+    const interval = opts.intervalMs ?? 1500;
+    const deadline = new Date(expiresAt).getTime();
+    while (Date.now() < deadline) {
+      await sleep(interval, opts.signal);
+      const user = await this.pollProviderSignIn(pollToken);
+      if (user) return user;
+    }
+    throw new SyncError(410, 'The sign-in took too long. Start again.', 'sign_in_expired');
+  }
+
   async logout(): Promise<void> {
     await this.call('POST', '/auth/logout');
     this.token = undefined;
@@ -145,8 +207,31 @@ export class SyncClient {
     return this.call('POST', `/workspaces/${enc(workspaceId)}/invitations`, { email, role });
   }
 
-  acceptInvitation(token: string): Promise<WorkspaceSummary> {
-    return this.call('POST', `/invitations/${enc(token)}/accept`);
+  /** Accepts an invitation: its token, or the whole link (https://…/invite/<token>). */
+  acceptInvitation(tokenOrLink: string): Promise<WorkspaceSummary> {
+    return this.call('POST', `/invitations/${enc(invitationToken(tokenOrLink))}/accept`);
+  }
+
+  /** What an invitation is for (no sign-in needed). Takes the token or the link. */
+  getInvitation(tokenOrLink: string): Promise<InvitationInfo> {
+    return this.call('GET', `/invitations/${enc(invitationToken(tokenOrLink))}`);
+  }
+
+  listInvitations(workspaceId: string): Promise<Invitation[]> {
+    return this.call('GET', `/workspaces/${enc(workspaceId)}/invitations`);
+  }
+
+  withdrawInvitation(workspaceId: string, invitationId: string): Promise<void> {
+    return this.call('DELETE', `/workspaces/${enc(workspaceId)}/invitations/${enc(invitationId)}`);
+  }
+
+  setMemberRole(workspaceId: string, userId: string, role: WorkspaceRole): Promise<WorkspaceMember[]> {
+    return this.call('PATCH', `/workspaces/${enc(workspaceId)}/members/${enc(userId)}`, { role });
+  }
+
+  /** Removes a member (owners), or leaves the workspace (your own id). */
+  removeMember(workspaceId: string, userId: string): Promise<void> {
+    return this.call('DELETE', `/workspaces/${enc(workspaceId)}/members/${enc(userId)}`);
   }
 
   // ----- collections -----
@@ -181,3 +266,33 @@ export class SyncClient {
 }
 
 const enc = encodeURIComponent;
+
+/** The token in an invitation link (…/invite/<token>), or the text itself if it is a bare token. */
+export function invitationToken(tokenOrLink: string): string {
+  const s = tokenOrLink.trim();
+  const m = /\/invite\/([A-Za-z0-9_-]+)\/?(?:[?#].*)?$/.exec(s);
+  if (m) return m[1];
+  if (/^[A-Za-z0-9_-]+$/.test(s)) return s;
+  throw new SyncError(400, 'That is not an invitation link. It looks like https://<server>/invite/<code>.', 'bad_invitation_link');
+}
+
+/** The server a link points at (https://host[:port][/prefix]), for an invitation link pasted before signing in. */
+export function serverFromInvitationLink(link: string): string | undefined {
+  const m = /^(https?:\/\/.+?)\/invite\/[A-Za-z0-9_-]+\/?(?:[?#].*)?$/.exec(link.trim());
+  return m?.[1];
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new SyncError(499, 'Sign-in cancelled', 'cancelled'));
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new SyncError(499, 'Sign-in cancelled', 'cancelled'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}

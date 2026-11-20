@@ -424,6 +424,8 @@ textarea {
   flex: 1;
   min-height: 0;
   display: grid;
+  /* One column as wide as the window allows: content never widens it (a long URL or value scrolls in its field). */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(200px, 45%) minmax(200px, 1fr);
 }
 .request-editor {
@@ -507,6 +509,23 @@ textarea {
 .assert-table {
   width: 100%;
   border-collapse: collapse;
+  /* Columns keep the widths below, whatever is typed: long text scrolls inside its field. */
+  table-layout: fixed;
+}
+.kv-key-col {
+  width: 35%;
+}
+.kv-actions-col {
+  width: 28px;
+}
+.assert-target-col {
+  width: 110px;
+}
+.assert-path-col {
+  width: 30%;
+}
+.assert-op-col {
+  width: 130px;
 }
 .kv td,
 .assert-table td,
@@ -1209,6 +1228,8 @@ li.drop-target > .tree-row.folder,
   min-width: 90px;
 }
 .welcome-theme {
+  display: flex;
+  gap: 8px;
   position: fixed;
   top: 10px;
   right: 10px;
@@ -1222,6 +1243,8 @@ li.drop-target > .tree-row.folder,
   border: 1px solid var(--border);
   border-radius: var(--radius);
   min-width: 0;
+  /* Like an <input>: its width comes from the layout, never from the text (CodeMirror would report the whole line). */
+  contain: inline-size;
   font-family: var(--mono);
   font-size: 12px;
 }
@@ -2028,4 +2051,293 @@ input.invalid {
 .getting-started .step-how {
   font-size: 12px;
   color: var(--muted);
+}
+
+/* ---------- Account (sync server sign-in, M11) ---------- */
+.account {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.account .row-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.account-server-line,
+.account-user,
+.account-waiting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.account-user {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-2);
+}
+.account-name {
+  font-weight: 600;
+}
+.avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+  flex: none;
+}
+.account-providers {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.provider-btn {
+  padding: 9px 12px;
+  font-weight: 600;
+}
+.or-line {
+  text-align: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+.account-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.account-waiting {
+  padding: 12px;
+  border: 1px dashed var(--accent);
+  border-radius: var(--radius);
+}
+.segmented {
+  display: inline-flex;
+  align-self: flex-start;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.segmented button {
+  border: none;
+  border-radius: 0;
+  background: none;
+  padding: 5px 12px;
+}
+.segmented button.active {
+  background: var(--bg-active);
+  font-weight: 600;
+}
+.spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+  flex: none;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.account-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.account-btn .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.account-btn .dot.on {
+  background: var(--ok);
+}
+
+/* ---------- Workspaces (M11) ---------- */
+.ws-signin {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.ws-layout {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: 18px;
+  min-height: 360px;
+}
+.ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-right: 1px solid var(--border);
+  padding-right: 12px;
+  min-width: 0;
+}
+.ws-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 7px 8px;
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.ws-item span.grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-item:hover {
+  background: var(--bg-hover);
+}
+.ws-item.active {
+  background: var(--bg-active);
+  font-weight: 600;
+}
+.ws-list-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 10px;
+}
+.ws-inline-form {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+}
+.ws-inline-form input {
+  flex: 1;
+  min-width: 0;
+}
+.role-chip {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background: var(--bg-active);
+  color: var(--muted);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ws-detail {
+  min-width: 0;
+}
+.ws-detail h4 {
+  margin: 18px 0 6px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.ws-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.ws-collections,
+.ws-members,
+.ws-invitations {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.ws-collections li,
+.ws-members li,
+.ws-invitations li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.ws-collections li b,
+.ws-members li .grow {
+  overflow-wrap: anywhere;
+}
+.small {
+  font-size: 12px;
+}
+.avatar.small {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+.ws-upload {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+.ws-upload .hint {
+  flex: 1 1 260px;
+}
+.ws-conflict {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+}
+.ws-conflict p {
+  margin: 0;
+  flex-basis: 100%;
+}
+.ws-invite {
+  display: flex;
+  gap: 6px;
+}
+.ws-invite input {
+  flex: 1;
+  min-width: 0;
+}
+.ws-invite-link {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--accent);
+  border-radius: var(--radius);
+}
+.ws-invite-link p {
+  margin: 0 0 8px;
+}
+.ws-copy {
+  display: flex;
+  gap: 6px;
+}
+.ws-copy input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+}
+.danger-text {
+  color: var(--err);
+}
+.workspaces-btn {
+  flex-shrink: 0;
+}
+.workspaces-btn.linked {
+  border-color: var(--accent);
+  color: var(--accent);
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

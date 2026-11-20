@@ -4,7 +4,7 @@ The sync server gives a team **shared workspaces**. A workspace holds collection
 
 The server is `apps/server` (Node, Fastify, PostgreSQL, WebSocket). This folder runs it with Docker Compose, next to PostgreSQL and Caddy (automatic HTTPS).
 
-> Status: M10, the server and its API. The desktop app connects to it in M11 (open a workspace, live updates). Until then, use the API or the core `SyncClient`.
+> Status: the desktop app signs in to the server (Account: email/password or "Sign in with Google" and other providers). Opening workspaces and live updates in the app come next (M11). Until then, use the API or the core `SyncClient`.
 
 ## Run it with Docker Compose
 
@@ -72,6 +72,8 @@ JSON over HTTPS. Sign in, then send `Authorization: Bearer <token>`.
 | `GET /api/auth/providers` | Password, signup mode, OIDC providers. |
 | `GET /api/auth/oidc/<id>/start?returnTo=<url>` | Sign in with a provider. Returns to `<url>?code=…` (or `?error=…`). |
 | `POST /api/auth/oidc/exchange` `{code}` | → `{user, token}` |
+| `POST /api/auth/oidc/<id>/app-start` | For apps: → `{url, pollToken, expiresAt}`. Open `url` in the browser; the browser ends on `/signed-in`. Nothing listens on the user's machine. |
+| `POST /api/auth/oidc/poll` `{pollToken}` | → `{status: "pending"}` until the browser is done, then `{status: "done", user, token}` once. 403 `sign_in_failed` with the reason, 410 when expired (10 minutes). |
 | `GET /api/me` | You and your workspaces. |
 | `POST /api/workspaces` `{name}`, `GET /api/workspaces` | Create (you are its owner) / list yours. |
 | `GET` / `PATCH` / `DELETE /api/workspaces/<id>` | Details with members and collections / rename / delete (owners). |

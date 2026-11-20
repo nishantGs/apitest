@@ -63,6 +63,23 @@ function stable(v: unknown): string {
   return JSON.stringify(v);
 }
 
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+/** A small self-contained HTML page (invitation links, the end of a browser sign-in). `body` must be escaped already. */
+function htmlPage(reply: FastifyReply, title: string, body: string) {
+  return reply
+    .type('text/html; charset=utf-8')
+    .header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'")
+    .header('referrer-policy', 'no-referrer')
+    .send(
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:10vh auto;padding:0 16px;color:#1d1d22;background:#f7f7f8}@media(prefers-color-scheme:dark){body{color:#e7e7ea;background:#17171b}}</style></head><body>${body}</body></html>`,
+    );
+}
+
+/** How long an app sign-in may take, browser included. */
+const POLL_MINUTES = 10;
+
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: Hub }> {
   const { db, config } = deps;
   const app = Fastify({ logger: deps.logger ? { level: config.logLevel } : false, bodyLimit: config.bodyLimit, trustProxy: true });
@@ -70,6 +87,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
   const oidc = new OidcService(db, config, deps.fetchFn);
   const loginLimiter = new Limiter(10, 10 * 60 * 1000);
   const signupLimiter = new Limiter(20, 60 * 60 * 1000);
+  const pollLimiter = new Limiter(30, 10 * 60 * 1000);
 
   app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, req, reply) => {
     if (err instanceof HttpError) return reply.status(err.status).send({ code: err.code, message: err.message });
@@ -306,6 +324,20 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
   app.get('/api/auth/oidc/:provider/callback', async (req, reply) => {
     const { provider } = req.params as { provider: string };
     const res = await oidc.callback(provider, req.query as Record<string, string>);
+    if (res.pollHash) {
+      // An app sign-in: the result goes into the database for the app to collect; the browser gets a page.
+      let error = res.error ?? (res.claims ? undefined : 'Sign-in failed');
+      if (!error) {
+        try {
+          const user = await userForOidc(res.claims!);
+          await db.query('update oidc_polls set user_id = $2 where poll_hash = $1', [res.pollHash, user.id]);
+        } catch (err) {
+          error = err instanceof HttpError ? err.message : 'Sign-in failed';
+        }
+      }
+      if (error) await db.query('update oidc_polls set error = $2 where poll_hash = $1', [res.pollHash, error]);
+      return reply.redirect(`${config.publicUrl}/signed-in${error ? `?error=${encodeURIComponent(error)}` : ''}`);
+    }
     const back = new URL(res.returnTo);
     if (res.error || !res.claims) {
       back.searchParams.set('error', res.error ?? 'Sign-in failed');
@@ -318,6 +350,53 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
       back.searchParams.set('error', err instanceof HttpError ? err.message : 'Sign-in failed');
     }
     return reply.redirect(back.toString());
+  });
+
+  /** App sign-in, step 1: the provider URL to open in the browser, and the token the app polls with. */
+  app.post('/api/auth/oidc/:provider/app-start', async (req) => {
+    const { provider } = req.params as { provider: string };
+    pollLimiter.check(req.ip);
+    const pollToken = newToken();
+    const pollHash = tokenHash(pollToken);
+    // Starting first checks the provider exists (404) before a poll row is made.
+    const url = await oidc.start(provider, `${config.publicUrl}/signed-in`, pollHash);
+    const [row] = await db.query<{ expires_at: Date }>(
+      `insert into oidc_polls (poll_hash, expires_at) values ($1, now() + interval '${POLL_MINUTES} minutes') returning expires_at`,
+      [pollHash],
+    );
+    await db.query('delete from oidc_polls where expires_at < now()');
+    return { url, pollToken, expiresAt: iso(row.expires_at) };
+  });
+
+  /** App sign-in, step 2: pending until the browser comes back; then the session, once. */
+  app.post('/api/auth/oidc/poll', async (req) => {
+    const pollToken = str(((req.body ?? {}) as Record<string, unknown>).pollToken);
+    if (!pollToken) throw badRequest('pollToken is required');
+    const hash = tokenHash(pollToken);
+    const [row] = await db.query<{ user_id: string | null; error: string | null }>('select user_id, error from oidc_polls where poll_hash = $1 and expires_at > now()', [hash]);
+    if (!row) throw new HttpError(410, 'sign_in_expired', 'This sign-in expired or was already finished. Start again.');
+    if (row.error) {
+      await db.query('delete from oidc_polls where poll_hash = $1', [hash]);
+      throw new HttpError(403, 'sign_in_failed', row.error);
+    }
+    if (!row.user_id) return { status: 'pending' };
+    // Delete-and-return so two polls racing can't both get a session.
+    const [done] = await db.query<{ user_id: string }>('delete from oidc_polls where poll_hash = $1 and user_id is not null returning user_id', [hash]);
+    if (!done) throw new HttpError(410, 'sign_in_expired', 'This sign-in was already finished. Start again.');
+    const [user] = await db.query<User>('select id, email, name from users where id = $1', [done.user_id]);
+    return { status: 'done', user: toUser(user), token: await createSession(done.user_id) };
+  });
+
+  /** Where the browser lands after an app sign-in. */
+  app.get('/signed-in', async (req, reply) => {
+    const error = str((req.query as Record<string, unknown>).error);
+    return htmlPage(
+      reply,
+      error ? 'Sign-in failed' : 'Signed in',
+      error
+        ? `<h1>Sign-in failed</h1><p>${esc(error)}</p><p>Go back to apitest and try again.</p>`
+        : '<h1>You are signed in</h1><p>Go back to the apitest app. You can close this tab.</p>',
+    );
   });
 
   app.post('/api/auth/oidc/exchange', async (req) => {
@@ -522,7 +601,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
   /** The page an invitation link opens: what it is for, and how to accept it in the app. */
   app.get('/invite/:token', async (req, reply) => {
     const token = (req.params as { token: string }).token;
-    const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
     let body: string;
     try {
       const inv = usableInvitation(await findInvitation(db, token));
@@ -532,14 +610,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     } catch (err) {
       body = `<h1>Invitation</h1><p>${esc((err as Error).message)}</p>`;
     }
-    return reply
-      .type('text/html; charset=utf-8')
-      .header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'")
-      .header('referrer-policy', 'no-referrer')
-      .send(
-        `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>apitest invitation</title>
-<style>body{font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:10vh auto;padding:0 16px;color:#1d1d22;background:#f7f7f8}@media(prefers-color-scheme:dark){body{color:#e7e7ea;background:#17171b}}</style></head><body>${body}</body></html>`,
-      );
+    return htmlPage(reply, 'apitest invitation', body);
   });
 
   // ---------- routes: collections ----------

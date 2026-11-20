@@ -361,6 +361,13 @@ function AssertionsEditor({ list, onChange }: { list: Assertion[]; onChange: (a:
   return (
     <div>
       <table className="assert-table">
+        <colgroup>
+          <col className="assert-target-col" />
+          <col className="assert-path-col" />
+          <col className="assert-op-col" />
+          <col />
+          <col className="kv-actions-col" />
+        </colgroup>
         <thead>
           <tr>
             <th>Target</th>

@@ -1,0 +1,158 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import {
+  SyncError,
+  loadCollection,
+  readSyncLink,
+  slugify,
+  writeItemsToFolder,
+  writeSyncLink,
+  type SyncClient,
+  type SyncLink,
+} from '@apitest/core';
+import type { SyncStatus, UploadResult, WorkspaceDetail, WorkspaceInfo, WorkspaceRoleName } from '../shared/ipc.js';
+import { accountClient } from './account.js';
+
+/*
+ * Workspaces on the sync server (M11a), for the main process:
+ * list/create/join workspaces, members and invitations, and moving a
+ * collection between a local folder and a workspace.
+ *
+ *   upload   folder → workspace (the whole collection; refused when someone
+ *            else uploaded since this folder last synced, unless forced)
+ *   open     workspace → a new local folder (download), linked through
+ *            .apitest/sync.json so later uploads go to the same place
+ *
+ * Secrets and local values never leave the machine (core sync/items.ts).
+ */
+
+const ROLES: WorkspaceRoleName[] = ['owner', 'editor', 'viewer'];
+
+/** Server errors as sentences for the UI. */
+function friendly(err: unknown): Error {
+  if (err instanceof SyncError) {
+    if (err.status === 401) return new Error('Your session has ended. Sign in again (Account).');
+    return new Error(err.message);
+  }
+  const msg = String((err as Error)?.message ?? err);
+  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|connect/i.test(msg)) return new Error('Could not reach the sync server. Check your network.');
+  return err instanceof Error ? err : new Error(msg);
+}
+
+async function withClient<T>(fn: (c: SyncClient, server: string) => Promise<T>): Promise<T> {
+  const { client, server } = await accountClient();
+  try {
+    return await fn(client, server);
+  } catch (err) {
+    throw friendly(err);
+  }
+}
+
+export const listWorkspaces = (): Promise<WorkspaceInfo[]> => withClient((c) => c.listWorkspaces());
+
+export function createWorkspace(name: string): Promise<WorkspaceInfo> {
+  return withClient((c) => c.createWorkspace(String(name ?? '').trim()));
+}
+
+export function getWorkspace(id: string): Promise<WorkspaceDetail> {
+  return withClient(async (c) => {
+    const { workspace, members, collections } = await c.getWorkspace(id);
+    const invitations = workspace.role === 'owner' ? (await c.listInvitations(id)).filter((i) => !i.acceptedAt && new Date(i.expiresAt).getTime() > Date.now()) : [];
+    return { workspace, members, collections, invitations };
+  });
+}
+
+export function invite(workspaceId: string, email: string, role: WorkspaceRoleName): Promise<{ url: string; email: string }> {
+  if (!ROLES.includes(role)) throw new Error('Pick a role: owner, editor or viewer');
+  return withClient(async (c) => {
+    const { url, invitation } = await c.invite(workspaceId, String(email ?? '').trim(), role);
+    return { url, email: invitation.email };
+  });
+}
+
+export const withdrawInvitation = (workspaceId: string, invitationId: string) => withClient((c) => c.withdrawInvitation(workspaceId, invitationId));
+
+export function setMemberRole(workspaceId: string, userId: string, role: WorkspaceRoleName) {
+  if (!ROLES.includes(role)) throw new Error('Pick a role: owner, editor or viewer');
+  return withClient(async (c) => void (await c.setMemberRole(workspaceId, userId, role)));
+}
+
+export const removeMember = (workspaceId: string, userId: string) => withClient((c) => c.removeMember(workspaceId, userId));
+
+/** Accepts an invitation link (or its code) for the signed-in account. */
+export const joinWorkspace = (link: string): Promise<WorkspaceInfo> => withClient((c) => c.acceptInvitation(String(link ?? '')));
+
+/** Where a local collection stands with its workspace: linked or not, and whether the server has newer changes. */
+export async function syncStatus(root: string): Promise<SyncStatus> {
+  const link = await readSyncLink(root);
+  if (!link) return { linked: false };
+  const base: SyncStatus = { linked: true, server: link.server, workspaceId: link.workspaceId, workspaceName: link.workspaceName, version: link.version, syncedAt: link.syncedAt };
+  let account: Awaited<ReturnType<typeof accountClient>>;
+  try {
+    account = await accountClient();
+  } catch {
+    return { ...base, problem: 'Sign in to sync this collection.' };
+  }
+  if (account.server !== link.server) return { ...base, problem: `Linked to ${link.server}; you are signed in to ${account.server}.` };
+  try {
+    const { workspace, collections } = await account.client.getWorkspace(link.workspaceId);
+    const remote = collections.find((c) => c.id === link.collectionId);
+    return {
+      ...base,
+      workspaceName: workspace.name,
+      role: workspace.role,
+      remoteVersion: remote?.version,
+      remoteUpdatedBy: remote?.updatedBy,
+      ...(remote ? {} : { problem: 'This collection is no longer in the workspace.' }),
+    };
+  } catch (err) {
+    return { ...base, problem: friendly(err).message };
+  }
+}
+
+/**
+ * Uploads the saved collection at `root` to a workspace (replacing what is
+ * there). Refused when the server has a newer version than this folder last
+ * synced (someone else uploaded), unless `force`.
+ */
+export async function uploadCollection(root: string, workspaceId: string, opts: { force?: boolean } = {}): Promise<UploadResult> {
+  const link = await readSyncLink(root);
+  return withClient(async (c, server) => {
+    if (link && (link.server !== server || link.workspaceId !== workspaceId)) {
+      throw new Error(`This folder is linked to ${link.workspaceName ?? 'another workspace'}${link.server !== server ? ` on ${link.server}` : ''}. Open the shared copy from that workspace instead.`);
+    }
+    const collection = await loadCollection(root);
+    const { workspace, collections } = await c.getWorkspace(workspaceId);
+    if (workspace.role === 'viewer') throw new Error(`You are a viewer in ${workspace.name}: viewers can't upload.`);
+    const remote = collections.find((x) => x.id === collection.id);
+    if (remote && !opts.force && remote.version > (link?.version ?? 0)) {
+      const who = remote.updatedBy ? `${remote.updatedBy} uploaded` : 'Someone uploaded';
+      return {
+        ok: false,
+        reason: 'remote_newer',
+        message: `${who} a newer version of "${remote.name}" (version ${remote.version}). Uploading now replaces their changes with yours.`,
+      };
+    }
+    const summary = await c.uploadCollection(workspaceId, collection);
+    const next: SyncLink = { server, workspaceId, workspaceName: workspace.name, collectionId: collection.id, version: summary.version, syncedAt: new Date().toISOString() };
+    await writeSyncLink(root, next);
+    return {
+      ok: true,
+      status: { linked: true, server, workspaceId, workspaceName: workspace.name, role: workspace.role, version: summary.version, remoteVersion: summary.version, syncedAt: next.syncedAt },
+    };
+  });
+}
+
+/** Downloads a workspace collection into a new folder inside `parentDir` and links it. Returns the folder. */
+export async function openCollection(workspaceId: string, collectionId: string, parentDir: string): Promise<string> {
+  return withClient(async (c, server) => {
+    const { workspace } = await c.getWorkspace(workspaceId);
+    const { collection, items } = await c.getItems(workspaceId, collectionId);
+    const base = slugify(collection.name) || 'collection';
+    let dir = path.join(parentDir, base);
+    for (let i = 2; existsSync(dir); i++) dir = path.join(parentDir, `${base}-${i}`);
+    const { root } = await writeItemsToFolder(dir, items);
+    await writeSyncLink(root, { server, workspaceId, workspaceName: workspace.name, collectionId, version: collection.version, syncedAt: new Date().toISOString() });
+    return root;
+  });
+}

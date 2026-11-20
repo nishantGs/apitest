@@ -78,7 +78,92 @@ export const IPC = {
   snippetGenerate: 'snippet:generate',
   folderSettingsSave: 'folder:settings-save',
   collectionSettingsSave: 'collection:settings-save',
+  accountGet: 'account:get',
+  accountSetServer: 'account:set-server',
+  accountSignIn: 'account:sign-in',
+  accountRegister: 'account:register',
+  accountProviderSignIn: 'account:provider-sign-in',
+  accountCancelSignIn: 'account:cancel-sign-in',
+  accountSignOut: 'account:sign-out',
+  workspacesList: 'workspaces:list',
+  workspaceGet: 'workspace:get',
+  workspaceCreate: 'workspace:create',
+  workspaceJoin: 'workspace:join',
+  workspaceInvite: 'workspace:invite',
+  workspaceInvitationWithdraw: 'workspace:invitation-withdraw',
+  workspaceMemberRole: 'workspace:member-role',
+  workspaceMemberRemove: 'workspace:member-remove',
+  workspaceUpload: 'workspace:upload',
+  workspaceOpenCollection: 'workspace:open-collection',
+  syncStatus: 'sync:status',
 } as const;
+
+export type WorkspaceRoleName = 'owner' | 'editor' | 'viewer';
+
+export interface WorkspaceInfo {
+  id: string;
+  name: string;
+  /** Your role in it. */
+  role: WorkspaceRoleName;
+  createdAt: string;
+}
+
+export interface WorkspaceDetail {
+  workspace: WorkspaceInfo;
+  members: { userId: string; email: string; name: string; role: WorkspaceRoleName }[];
+  collections: { id: string; name: string; version: number; items: number; updatedAt: string; updatedBy?: string }[];
+  /** Open invitations (owners only). */
+  invitations: { id: string; email: string; role: WorkspaceRoleName; expiresAt: string }[];
+}
+
+/** How a local collection relates to a workspace (from .apitest/sync.json and the server). */
+export interface SyncStatus {
+  linked: boolean;
+  server?: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  role?: WorkspaceRoleName;
+  /** The version the local files match. */
+  version?: number;
+  /** The server's version now (newer than `version` = someone uploaded since). */
+  remoteVersion?: number;
+  remoteUpdatedBy?: string;
+  syncedAt?: string;
+  /** Why the status could not be checked (not signed in, offline, removed…). */
+  problem?: string;
+}
+
+export type UploadResult =
+  | { ok: true; status: SyncStatus }
+  /** Someone uploaded since this folder last synced: upload again with force to replace their version. */
+  | { ok: false; reason: 'remote_newer'; message: string };
+
+/** What a sync server offers for sign-in (GET /api/auth/providers). */
+export interface ServerSignInOptions {
+  password: boolean;
+  /** invite: only invited people (and the very first account) can sign up. */
+  signup: 'invite' | 'open';
+  /** Google, Microsoft, company SSO… */
+  oidc: { id: string; name: string }[];
+}
+
+export interface AccountUser {
+  id: string;
+  email: string;
+  name: string;
+}
+
+/** The sync-server account as the UI sees it. The session token stays in the main process. */
+export interface AccountInfo {
+  server?: string;
+  user?: AccountUser;
+  options?: ServerSignInOptions;
+  /** A browser sign-in is waiting for the person to finish it. */
+  signingIn: boolean;
+  /** Signed in, but the server can't be reached right now. */
+  offline?: boolean;
+  error?: string;
+}
 
 export interface OpenResult {
   root: string;
@@ -378,4 +463,34 @@ export interface DesktopApi {
   saveFolderSettings(root: string, path: string, settings: ItemSettings): Promise<void>;
   /** Writes the collection's description, variables, auth and scripts (collection.yaml). */
   saveCollectionSettings(root: string, settings: ItemSettings): Promise<void>;
+
+  /** Sync server account (M11). The session token never leaves the main process. */
+  getAccount(): Promise<AccountInfo>;
+  /** Checks the server is reachable and remembers it. Changing it signs out. */
+  setAccountServer(server: string): Promise<AccountInfo>;
+  signIn(email: string, password: string): Promise<AccountInfo>;
+  /** Creates an account (the first one on a server, an invited person, or anyone on an open server). */
+  register(input: { email: string; password: string; name?: string; invitation?: string }): Promise<AccountInfo>;
+  /** Opens the system browser at the provider (e.g. Google) and resolves when the sign-in is finished. */
+  signInWithProvider(provider: string): Promise<AccountInfo>;
+  cancelSignIn(): Promise<void>;
+  signOut(): Promise<AccountInfo>;
+
+  /** Workspaces of the signed-in account (M11). */
+  listWorkspaces(): Promise<WorkspaceInfo[]>;
+  getWorkspace(id: string): Promise<WorkspaceDetail>;
+  createWorkspace(name: string): Promise<WorkspaceInfo>;
+  /** Accepts an invitation link for the signed-in account. */
+  joinWorkspace(link: string): Promise<WorkspaceInfo>;
+  /** Owners: invites an email address; returns the link to send them. */
+  inviteToWorkspace(workspaceId: string, email: string, role: WorkspaceRoleName): Promise<{ url: string; email: string }>;
+  withdrawInvitation(workspaceId: string, invitationId: string): Promise<void>;
+  setMemberRole(workspaceId: string, userId: string, role: WorkspaceRoleName): Promise<void>;
+  /** Removes a member (owners), or leaves (your own id). */
+  removeMember(workspaceId: string, userId: string): Promise<void>;
+  /** Uploads the saved collection to a workspace. `force` replaces a newer version someone else uploaded. */
+  uploadToWorkspace(root: string, workspaceId: string, force?: boolean): Promise<UploadResult>;
+  /** Asks for a parent folder, downloads the collection into a new folder there and links it. Returns its root, or null if cancelled. */
+  openWorkspaceCollection(workspaceId: string, collectionId: string): Promise<string | null>;
+  syncStatus(root: string): Promise<SyncStatus>;
 }

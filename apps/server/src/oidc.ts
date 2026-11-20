@@ -13,6 +13,15 @@ import { decodeJwt, verifyJwtSignature, type Jwk } from './jwt.js';
  *   provider → GET /api/auth/oidc/<id>/callback?code&state  → 302 to <url>?code=<one-time code>
  *   client → POST /api/auth/oidc/exchange { code }          → { user, token }
  *
+ * The desktop app uses a variant that needs no listener on the user's machine:
+ *
+ *   app → POST /api/auth/oidc/<id>/app-start      → { url, pollToken }  (url: the provider's)
+ *   browser → provider → /callback                → result stored in oidc_polls, browser shown /signed-in
+ *   app → POST /api/auth/oidc/poll { pollToken }  → { status: 'pending' } … then { status: 'done', user, token }
+ *
+ * Only the app knows the poll token (the database keeps its SHA-256), so a
+ * leaked browser URL can't finish someone else's sign-in.
+ *
  * The return URL must be on this machine (http://127.0.0.1 / localhost, for
  * the desktop app) or under APITEST_PUBLIC_URL / APITEST_OIDC_RETURN_URLS, so
  * a sign-in can never hand a code to someone else's site.
@@ -102,8 +111,11 @@ export class OidcService {
     return this.jwks.get(uri)!.keys;
   }
 
-  /** The provider's sign-in URL. Remembers state, nonce and PKCE verifier for the callback. */
-  async start(providerId: string, returnTo: string): Promise<string> {
+  /**
+   * The provider's sign-in URL. Remembers state, nonce and PKCE verifier for the callback.
+   * `pollHash`: an app sign-in (startForApp) that the callback finishes in the database.
+   */
+  async start(providerId: string, returnTo: string, pollHash?: string): Promise<string> {
     const p = this.provider(providerId);
     if (!this.returnAllowed(returnTo)) {
       throw new HttpError(400, 'bad_return_url', 'returnTo must be http://127.0.0.1 or localhost, or a URL under this server');
@@ -113,8 +125,8 @@ export class OidcService {
     const nonce = newToken(16);
     const verifier = randomBytes(32).toString('base64url');
     await this.db.query(
-      `insert into oidc_states (state_hash, provider, nonce, verifier, return_to, expires_at) values ($1, $2, $3, $4, $5, now() + interval '${STATE_MINUTES} minutes')`,
-      [tokenHash(state), p.id, nonce, verifier, returnTo],
+      `insert into oidc_states (state_hash, provider, nonce, verifier, return_to, expires_at, poll_hash) values ($1, $2, $3, $4, $5, now() + interval '${STATE_MINUTES} minutes', $6)`,
+      [tokenHash(state), p.id, nonce, verifier, returnTo, pollHash ?? null],
     );
     await this.db.query('delete from oidc_states where expires_at < now()');
     const url = new URL(doc.authorization_endpoint);
@@ -133,17 +145,22 @@ export class OidcService {
    * The provider sent the browser back. Returns where to send it next and who
    * signed in. Errors that happen after the state is known carry its returnTo.
    */
-  async callback(providerId: string, query: Record<string, string | undefined>): Promise<{ returnTo: string; claims?: OidcClaims; error?: string }> {
+  async callback(
+    providerId: string,
+    query: Record<string, string | undefined>,
+  ): Promise<{ returnTo: string; pollHash?: string; claims?: OidcClaims; error?: string }> {
     const p = this.provider(providerId);
     if (!query.state) throw new HttpError(400, 'oidc_state', 'The sign-in came back without its state');
-    const rows = await this.db.query<{ nonce: string; verifier: string; return_to: string; provider: string }>(
-      'delete from oidc_states where state_hash = $1 and expires_at > now() returning nonce, verifier, return_to, provider',
+    const rows = await this.db.query<{ nonce: string; verifier: string; return_to: string; provider: string; poll_hash: string | null }>(
+      'delete from oidc_states where state_hash = $1 and expires_at > now() returning nonce, verifier, return_to, provider, poll_hash',
       [tokenHash(query.state)],
     );
-    const st = rows[0];
-    if (!st || st.provider !== p.id) throw new HttpError(400, 'oidc_state', 'This sign-in expired or was already used. Start again.');
-    if (query.error) return { returnTo: st.return_to, error: query.error_description || query.error };
-    if (!query.code) return { returnTo: st.return_to, error: 'The provider sent no code' };
+    const found = rows[0];
+    if (!found || found.provider !== p.id) throw new HttpError(400, 'oidc_state', 'This sign-in expired or was already used. Start again.');
+    const st = { ...found, ...(found.poll_hash ? { pollHash: found.poll_hash } : {}) };
+    const fail = (error: string) => ({ returnTo: st.return_to, pollHash: st.pollHash, error });
+    if (query.error) return fail(query.error_description || query.error);
+    if (!query.code) return fail('The provider sent no code');
 
     const doc = await this.doc(p);
     const form = new URLSearchParams({ grant_type: 'authorization_code', code: query.code, redirect_uri: this.redirectUri(p.id), code_verifier: st.verifier });
@@ -157,17 +174,18 @@ export class OidcService {
       if (p.clientSecret) form.set('client_secret', p.clientSecret);
     }
     const tokens = await this.getJson<{ id_token?: string }>(doc.token_endpoint, { method: 'POST', headers, body: form.toString() });
-    if (!tokens.id_token) return { returnTo: st.return_to, error: 'The provider sent no ID token' };
+    if (!tokens.id_token) return fail('The provider sent no ID token');
 
     let claims: Record<string, unknown>;
     try {
       claims = await verifyJwtSignature(tokens.id_token, (refresh) => this.keys(doc.jwks_uri, refresh));
       this.checkClaims(claims, doc, p, st.nonce);
     } catch (err) {
-      return { returnTo: st.return_to, error: (err as Error).message };
+      return fail((err as Error).message);
     }
     return {
       returnTo: st.return_to,
+      pollHash: st.pollHash,
       claims: {
         provider: p.id,
         subject: String(claims.sub),
