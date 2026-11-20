@@ -5,7 +5,8 @@ import { accountClient } from './account.js';
 import { syncStatus } from './workspaces.js';
 
 /*
- * Live updates for the open collection (M11a step 4). When the collection in
+ * Live updates for the open collection (M11a step 4; M11b hands them to the
+ * sync engine, which applies them). When the collection in
  * the window is linked to a workspace (.apitest/sync.json), the main process
  * keeps one WebSocket to the server (/api/ws, token in the Authorization
  * header), subscribes to that workspace, and tells the window when someone
@@ -17,6 +18,15 @@ import { syncStatus } from './workspaces.js';
  */
 
 type Emit = (e: SyncEvent) => void;
+
+export interface LiveHandlers {
+  /** Deleted collection, removed from the workspace. */
+  emit: Emit;
+  /** Someone else changed the collection (or did while we weren't listening): sync now. */
+  onRemoteChange(root: string, by?: string): void;
+  /** A lock on an item of this collection was released (unsent edits may go now). */
+  onLockReleased(root: string, itemId: string): void;
+}
 
 interface Watch {
   root: string;
@@ -38,10 +48,11 @@ export class LiveSync {
   private backoff = 2000;
   /** Bumped on every watch change, so a late event from an old socket is ignored. */
   private generation = 0;
-  /** Highest version already reported per root, so one upload gives one notice. */
-  private reported = new Map<string, number>();
+  private emit: Emit;
 
-  constructor(private emit: Emit) {}
+  constructor(private handlers: LiveHandlers) {
+    this.emit = handlers.emit;
+  }
 
   /**
    * Follows the collection at `root` (or nothing). Calling it again for the
@@ -143,10 +154,14 @@ export class LiveSync {
     if (!w) return;
     const s = await syncStatus(w.root).catch(() => undefined);
     if (gen !== this.generation || !s?.linked || s.remoteVersion === undefined || s.version === undefined) return;
-    if (s.remoteVersion > s.version) this.report({ root: w.root, kind: 'changed', version: s.remoteVersion, by: s.remoteUpdatedBy, name: undefined });
+    // Always one pass after (re)connecting: it pulls what we missed and sends what was changed here meanwhile.
+    this.handlers.onRemoteChange(w.root, s.remoteVersion > s.version ? s.remoteUpdatedBy : undefined);
   }
 
-  private async onEvent(gen: number, msg: { type?: string; collectionId?: string; version?: number; name?: string; by?: { id: string; name: string }; reason?: string }) {
+  private async onEvent(
+    gen: number,
+    msg: { type?: string; collectionId?: string; itemId?: string; holder?: unknown; version?: number; name?: string; by?: { id: string; name: string }; reason?: string },
+  ) {
     const w = this.watch;
     if (!w || gen !== this.generation) return;
     if (msg.type === 'workspace.removed') {
@@ -154,6 +169,10 @@ export class LiveSync {
       return;
     }
     if (msg.collectionId !== w.collectionId) return;
+    if (msg.type === 'lock.changed') {
+      if (msg.holder === null && msg.itemId) this.handlers.onLockReleased(w.root, msg.itemId);
+      return;
+    }
     if (msg.type === 'collection.deleted') {
       this.emit({ root: w.root, kind: 'deleted', by: msg.by?.name });
       return;
@@ -163,12 +182,6 @@ export class LiveSync {
     // Already at (or past) that version: a reload or upload got there first.
     const link = await readSyncLink(w.root);
     if (gen !== this.generation || (link && link.version >= msg.version)) return;
-    this.report({ root: w.root, kind: 'changed', version: msg.version, by: msg.by?.name, name: msg.name });
-  }
-
-  private report(e: Extract<SyncEvent, { kind: 'changed' }>): void {
-    if ((this.reported.get(e.root) ?? 0) >= e.version) return;
-    this.reported.set(e.root, e.version);
-    this.emit(e);
+    this.handlers.onRemoteChange(w.root, msg.by?.name);
   }
 }

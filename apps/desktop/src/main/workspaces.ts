@@ -6,6 +6,7 @@ import {
   changedPaths,
   collectionToItems,
   hashFiles,
+  itemHashes,
   itemsToBundle,
   loadCollection,
   sharedFiles,
@@ -149,6 +150,7 @@ export async function uploadCollection(root: string, workspaceId: string, opts: 
       version: summary.version,
       syncedAt: new Date().toISOString(),
       files: hashFiles(itemsToBundle(items).files),
+      items: itemHashes(items),
     };
     await writeSyncLink(root, next);
     return {
@@ -175,6 +177,7 @@ export async function openCollection(workspaceId: string, collectionId: string, 
       version: collection.version,
       syncedAt: new Date().toISOString(),
       files: hashFiles(itemsToBundle(items).files),
+      items: itemHashes(items),
     });
     return root;
   });
@@ -205,7 +208,7 @@ export async function pullCollection(root: string, opts: { force?: boolean; remo
     const [{ workspace }, { collection, items }] = await Promise.all([c.getWorkspace(link.workspaceId), c.getItems(link.workspaceId, link.collectionId)]);
     const res = await applyItemsToFolder(root, items, { remove: opts.remove });
     const syncedAt = new Date().toISOString();
-    await writeSyncLink(root, { ...link, workspaceName: workspace.name, version: collection.version, syncedAt, files: res.hashes });
+    await writeSyncLink(root, { ...link, workspaceName: workspace.name, version: collection.version, syncedAt, files: res.hashes, items: itemHashes(items) });
     return {
       ok: true,
       written: res.written,

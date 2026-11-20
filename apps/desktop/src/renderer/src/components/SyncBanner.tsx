@@ -39,7 +39,9 @@ export function SyncBanner({ event, workspaceName, onReload, onDismiss }: Props)
         <span className="grow">
           {event.kind === 'deleted'
             ? `${event.by ?? 'Someone'} deleted this collection from ${workspaceName ?? 'the workspace'}. Your files here are kept.`
-            : `${event.reason} Your files here are kept.`}
+            : event.kind === 'removed'
+              ? `${event.reason} Your files here are kept.`
+              : ''}
         </span>
         <button onClick={onDismiss}>OK</button>
       </div>

@@ -96,6 +96,7 @@ import {
   type SnippetArgs,
   type TokenStatus,
   type WorkspaceRoleName,
+  type SyncEvent,
 } from '../shared/ipc.js';
 import { addHistory, clearHistory, getHistoryEntry, getSettings, listHistory, readHistoryBody, updateSettings } from './store.js';
 import { cacheLastResponse, readCachedBody, readLastResponse, recall, remember } from './responses.js';
@@ -104,6 +105,8 @@ import { signIn } from './oauth-window.js';
 import { cancelSignIn, getAccount, register, setServer, signInWithPassword, signInWithProvider, signOut } from './account.js';
 import * as ws from './workspaces.js';
 import { LiveSync } from './live.js';
+import { SyncEngine } from './sync-engine.js';
+import { accountClient } from './account.js';
 
 /** Only folders the user picked (or reopened from settings) may be touched. */
 const allowedRoots = new Set<string>();
@@ -117,6 +120,8 @@ const pickedDataFiles = new Set<string>();
 let watchedRoot: string | undefined;
 /** Follows the watched collection's workspace on the sync server (M11). */
 let live: LiveSync;
+/** Keeps linked collection folders in step with their workspace (M11b auto-sync). */
+let engine: SyncEngine | undefined;
 /** Parsed import files waiting for the user to confirm, by preview id. */
 const pendingImports = new Map<string, ImportResult[]>();
 /** Folders the user may create an imported collection in: picked in a dialog, or the default. */
@@ -156,6 +161,8 @@ async function storeFor(root: string, watchWin?: BrowserWindow): Promise<FileSto
     await store.open(root);
     let timer: NodeJS.Timeout | undefined;
     store.on('*', () => {
+      // Linked to a workspace: send the change (debounced in the engine; nothing happens when the folder isn't linked).
+      void engine?.schedule(root, 'local');
       // Many events arrive together (save, rename, git checkout); tell the window once.
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -331,9 +338,29 @@ function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEv
 
 export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
   // Live news about the open collection's workspace goes to the window.
-  live = new LiveSync((e) => {
+  const sendSync = (e: SyncEvent) => {
     const win = getWindow();
     if (win && !win.isDestroyed()) win.webContents.send(IPC.syncEvent, e);
+  };
+  engine = new SyncEngine({
+    account: async () => {
+      try {
+        const a = await accountClient();
+        return { client: a.client, server: a.server, user: { id: a.user.id, name: a.user.name } };
+      } catch {
+        return undefined;
+      }
+    },
+    remove: trash,
+    emit: sendSync,
+  });
+  const eng = engine;
+  live = new LiveSync({
+    emit: sendSync,
+    onRemoteChange: (root, by) => void eng.schedule(root, 'remote', by),
+    onLockReleased: (root) => {
+      if (eng.state(root).pending) void eng.schedule(root, 'remote');
+    },
   });
   /** Signing in or out changes who follows what: start again for the watched collection. */
   const refollow = <T>(info: T): T => {
@@ -459,6 +486,8 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     const win = BrowserWindow.fromWebContents(e.sender) ?? undefined;
     const col = await (await storeFor(r, win)).reload();
     void live.follow(r);
+    // Sends what changed here since the last pass (offline edits, a git pull); a no-op when nothing did.
+    void engine?.schedule(r, 'local');
     const recent = (await getSettings()).recentCollections ?? [];
     await updateSettings({ lastCollection: r, recentCollections: [r, ...recent.filter((x) => x !== r)].slice(0, 8) });
     return col;

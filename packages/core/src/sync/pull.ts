@@ -24,6 +24,33 @@ export type FileHashes = Record<string, string>;
 const bytes = (f: BundleFile) => (typeof f === 'string' ? Buffer.from(f, 'utf8') : Buffer.from(f.base64, 'base64'));
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
+/** JSON with sorted keys: the same comparison the server makes before it counts an item as changed. */
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  if (v && typeof v === 'object') {
+    const keys = Object.keys(v)
+      .filter((k) => (v as Record<string, unknown>)[k] !== undefined)
+      .sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/**
+ * Fingerprint of one sync item: what it is, where it is and what it holds.
+ * `sort` is left out on purpose: it follows the order of files on disk, so
+ * deleting one request would otherwise "change" all its later siblings and
+ * push them (and overwrite a teammate's edit to one of them).
+ */
+export function itemHash(it: SyncItem): string {
+  const { id, kind, parentId, name, fileName, data } = it;
+  return createHash('sha256')
+    .update(stableJson({ id, kind, parentId, name, fileName, data: JSON.parse(JSON.stringify(data)) }))
+    .digest('hex');
+}
+
+export const itemHashes = (items: SyncItem[]): Record<string, string> => Object.fromEntries(items.map((i) => [i.id, itemHash(i)]));
+
 export function hashFiles(files: Record<string, BundleFile>): FileHashes {
   return Object.fromEntries(Object.entries(files).map(([p, f]) => [p, sha(bytes(f))]));
 }

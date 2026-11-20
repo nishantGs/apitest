@@ -28,6 +28,12 @@ export interface SyncLink {
    * tell which files were changed here since (sync/pull.ts).
    */
   files?: Record<string, string>;
+  /**
+   * The server's version of every item at that moment (itemHash by id): the
+   * baseline that tells which items were changed or deleted here and still
+   * need to be sent (M11b auto-sync).
+   */
+  items?: Record<string, string>;
 }
 
 export const syncLinkPath = (root: string) => path.join(root, LOCAL_DIR, SYNC_LINK_FILE);
@@ -48,6 +54,9 @@ export async function readSyncLink(root: string): Promise<SyncLink | undefined> 
       syncedAt: typeof v.syncedAt === 'string' ? v.syncedAt : '',
       ...(v.files && typeof v.files === 'object' && !Array.isArray(v.files)
         ? { files: Object.fromEntries(Object.entries(v.files).filter(([, h]) => typeof h === 'string')) as Record<string, string> }
+        : {}),
+      ...(v.items && typeof v.items === 'object' && !Array.isArray(v.items)
+        ? { items: Object.fromEntries(Object.entries(v.items).filter(([, h]) => typeof h === 'string')) as Record<string, string> }
         : {}),
     };
   } catch {

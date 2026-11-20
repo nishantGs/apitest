@@ -261,7 +261,7 @@ try {
     await ui('button.workspaces-btn.linked', { hasText: '☁ QA team' }).waitFor();
   });
 
-  await check('someone else uploaded since: the upload warns, then replaces on request', async () => {
+  await check('a teammate’s upload lands in the open folder by itself (auto-sync)', async () => {
     const [remote] = await lead.listCollections(ws.id);
     const { items } = await lead.getItems(ws.id, remote.id);
     const login = items.find((i) => i.kind === 'request' && i.name === 'Login');
@@ -271,16 +271,9 @@ try {
       remote.id,
       items.map(({ version, updatedAt, updatedBy, ...it }) => it),
     );
-
-    await openWorkspaces();
-    await ui('.ws-upload button.primary', { hasText: 'Upload changes' }).click();
-    await ui('.ws-conflict', { hasText: 'Lead uploaded a newer version' }).waitFor();
-    await ui('.ws-conflict button', { hasText: 'Upload anyway' }).click();
-    // The warning closes only once the forced upload succeeded (an earlier toast may still be showing).
-    await ui('.ws-conflict').waitFor({ state: 'detached' });
-    const after = await lead.getItems(ws.id, remote.id);
-    assert.ok(after.items.some((i) => i.kind === 'request' && i.name === 'Login'), 'the upload replaced the lead version');
-    await closeWorkspaces();
+    await ui('.toast', { hasText: "Lead's changes arrived: 1 file updated" }).waitFor({ timeout: 10_000 });
+    await ui('.tree-row.request', { hasText: 'Login (lead)' }).waitFor();
+    assert.match(await readFile(path.join(demo, '01-login.yaml'), 'utf8'), /name: Login \(lead\)/);
   });
 
   await check('open the shared collection into a new linked folder', async () => {
@@ -330,71 +323,77 @@ try {
     await closeWorkspaces();
   });
 
-  // ---------- step 4: live notice and reload ----------
-  /** The lead changes the shared collection: `fn` edits the items, then they are uploaded. */
-  const leadUploads = async (fn) => {
+  // ---------- steps 4 and 8: changes arrive and leave by themselves ----------
+  const banner = () => ui('.sync-banner');
+  /** The lead saves one request on the server (item-level, as another app would). */
+  const leadRenames = async (from, to) => {
     const [remote] = await lead.listCollections(ws.id);
     const { items } = await lead.getItems(ws.id, remote.id);
-    const next = fn(items.map(({ version, updatedAt, updatedBy, ...it }) => it));
-    await lead.putItems(ws.id, remote.id, next);
-    return (await lead.listCollections(ws.id))[0];
-  };
-  const rename = (items, from, to) => {
-    const it = items.find((i) => i.kind === 'request' && i.name === from);
+    const { version, updatedAt, updatedBy, ...it } = items.find((i) => i.kind === 'request' && i.name === from);
     it.name = it.data.name = to;
-    return items;
+    return (await lead.putItem(ws.id, remote.id, it)).collection;
   };
-  const banner = () => ui('.sync-banner');
+  /** Waits until the server has a request with this name. */
+  const serverHas = async (name) => {
+    for (let i = 0; i < 50; i++) {
+      const [remote] = await lead.listCollections(ws.id);
+      const { items } = await lead.getItems(ws.id, remote.id);
+      if (items.some((x) => x.kind === 'request' && x.name === name)) return;
+      await page.waitForTimeout(100);
+    }
+    throw new Error(`the server never got "${name}"`);
+  };
 
-  await check('a teammate’s upload shows a notice; Reload brings it in and keeps local secrets', async () => {
+  await check('a teammate’s changes arrive with a deleted request, and local secrets stay', async () => {
     const localFile = path.join(demo, '.apitest', 'local.yaml');
     await mkdir(path.dirname(localFile), { recursive: true });
-    const env = (await lead.getItems(ws.id, (await lead.listCollections(ws.id))[0].id)).items.find((i) => i.kind === 'environment');
+    const [remote0] = await lead.listCollections(ws.id);
+    const env = (await lead.getItems(ws.id, remote0.id)).items.find((i) => i.kind === 'environment');
     const localYaml = `environments:\n  ${env.id}:\n    password: s3cret-local\n`;
     await writeFile(localFile, localYaml, 'utf8');
 
-    // No notice before: Ada's own forced upload (step 13) made the lead's earlier change stale.
-    assert.equal(await banner().count(), 0, 'no stale notice');
-    const remote = await leadUploads((items) => rename(items, 'Login', 'Login v2').filter((i) => i.name !== 'Delete user'));
-    await banner().locator('text=Lead').waitFor({ timeout: 10_000 });
-    assert.match(await banner().textContent(), /uploaded changes to “Demo API” in QA team/);
-    await ui('button.workspaces-btn .update-dot').waitFor();
-    await banner().locator('button', { hasText: 'Reload' }).click();
-    await ui('.toast', { hasText: 'Reloaded from QA team' }).waitFor();
-    await banner().waitFor({ state: 'detached' });
-    await ui('.tree-row.request', { hasText: 'Login v2' }).waitFor();
+    const { items } = await lead.getItems(ws.id, remote0.id);
+    const del = items.find((i) => i.kind === 'request' && i.name === 'Delete user');
+    await lead.changeItems(ws.id, remote0.id, { delete: [del.id] });
+    const remote = await leadRenames('Login (lead)', 'Login v2');
+    await ui('.tree-row.request', { hasText: 'Login v2' }).waitFor({ timeout: 10_000 });
     await ui('.tree-row.request', { hasText: 'Delete user' }).waitFor({ state: 'detached' });
     assert.equal(existsSync(path.join(demo, 'users', '04-delete-user.yaml')), false);
     assert.equal(await readFile(localFile, 'utf8'), localYaml, 'local values untouched');
-    const link = JSON.parse(await readFile(path.join(demo, '.apitest', 'sync.json'), 'utf8'));
-    assert.equal(link.version, remote.version);
-    assert.equal(await ui('button.workspaces-btn .update-dot').count(), 0);
+    for (let i = 0; i < 30; i++) {
+      const link = JSON.parse(await readFile(path.join(demo, '.apitest', 'sync.json'), 'utf8'));
+      if (link.version === remote.version) break;
+      await page.waitForTimeout(100);
+    }
+    assert.equal(JSON.parse(await readFile(path.join(demo, '.apitest', 'sync.json'), 'utf8')).version, remote.version);
+    assert.equal(await banner().count(), 0, 'no Reload prompt: it was applied');
   });
 
-  await check('files changed here since the last sync are named before Reload replaces them', async () => {
-    const file = path.join(demo, '01-login.yaml');
-    await writeFile(file, (await readFile(file, 'utf8')).replace('name: Login v2', 'name: Login (Ada)'), 'utf8');
-    await ui('.tree-row.request', { hasText: 'Login (Ada)' }).waitFor();
-
-    await leadUploads((items) => rename(items, 'Get user', 'Get user v2'));
-    await banner().locator('text=Lead').waitFor({ timeout: 10_000 });
-    await banner().locator('button', { hasText: 'Reload' }).click();
-    await banner().locator('text=You changed 1 file here since the last sync').waitFor();
-    assert.match(await banner().locator('.sync-files').textContent(), /01-login\.yaml/);
-    assert.match(await readFile(file, 'utf8'), /name: Login \(Ada\)/, 'nothing replaced yet');
-    await banner().locator('button', { hasText: 'Reload anyway' }).click();
-    await banner().waitFor({ state: 'detached' });
-    await ui('.tree-row.request', { hasText: 'Get user v2' }).waitFor();
-    await ui('.tree-row.request', { hasText: 'Login v2' }).waitFor();
-  });
-
-  await check('your own upload gives no notice', async () => {
+  await check('a save here is shared at once, as that one request', async () => {
     const ada = (await lead.getWorkspace(ws.id)).members.find((m) => m.email === 'ada@example.com');
     await lead.setMemberRole(ws.id, ada.userId, 'editor');
-    const res = await page.evaluate(([root, wid]) => window.api.uploadToWorkspace(root, wid), [demo, ws.id]);
-    assert.equal(res.ok, true);
-    await page.waitForTimeout(1500);
+    const [before] = await lead.listCollections(ws.id);
+    await ui('.tree-row.request', { hasText: 'Get user' }).click();
+    await ui('input[aria-label="Request name"]').fill('Get user (Ada)');
+    await page.keyboard.press('Control+s');
+    await serverHas('Get user (Ada)');
+    const changes = await lead.changesSince(ws.id, before.id, before.version);
+    assert.deepEqual(
+      changes.items.map((i) => i.name),
+      ['Get user (Ada)'],
+    );
     assert.equal(await banner().count(), 0);
+  });
+
+  await check('an edit here and a teammate’s edit to another request both survive', async () => {
+    await ui('.tree-row.request', { hasText: 'Create user' }).click();
+    await ui('input[aria-label="Request name"]').fill('Create user (Ada)');
+    await page.keyboard.press('Control+s');
+    await leadRenames('List users', 'List users (lead)');
+    await serverHas('Create user (Ada)');
+    await serverHas('List users (lead)');
+    await ui('.tree-row.request', { hasText: 'List users (lead)' }).waitFor({ timeout: 10_000 });
+    await ui('.tree-row.request', { hasText: 'Create user (Ada)' }).waitFor();
   });
 
   await check('a deleted collection is announced; the files stay', async () => {

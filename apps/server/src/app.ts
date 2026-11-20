@@ -700,7 +700,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     const toDelete = [...existing.values()].filter((ex) => !incoming.has(ex.id) && !ex.deleted_at);
     const held = locks.heldByOthers(wid, cid, [...toWrite.map((i) => i.id), ...toDelete.map((i) => i.id)], user.id);
     if (held) {
-      const what = list.find((i) => i.id === held.itemId)?.name ?? existing.get(held.itemId)?.name ?? 'this item';
+      // The name the holder sees (the stored one), not the name in the refused change.
+      const what = existing.get(held.itemId)?.name ?? list.find((i) => i.id === held.itemId)?.name ?? 'this item';
       throw new HttpError(423, 'locked', `${held.holder.name} is editing “${what}” right now. Try again when they are done.`);
     }
     for (const it of toWrite) {

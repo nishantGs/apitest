@@ -109,6 +109,8 @@ export function App() {
   const [sync, setSync] = useState<SyncStatus | null>(null);
   /** Someone else changed the open collection's workspace (shown until reloaded or dismissed). */
   const [syncNews, setSyncNews] = useState<SyncEvent | null>(null);
+  /** Auto-sync: changes here not shared yet, and why (M11b). */
+  const [syncPending, setSyncPending] = useState<Extract<SyncEvent, { kind: 'state' }> | null>(null);
   const [snippetFor, setSnippetFor] = useState<SnippetState | null>(null);
   const [moving, setMoving] = useState<MoveState | null>(null);
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
@@ -145,6 +147,7 @@ export function App() {
   useEffect(() => {
     setSync(null);
     setSyncNews(null);
+    setSyncPending(null);
     if (!openRoot) return;
     let live = true;
     void api
@@ -368,10 +371,21 @@ export function App() {
     () =>
       api.onSyncEvent((e) => {
         if (e.root !== rootRef.current) return;
+        if (e.kind === 'state') {
+          setSyncPending(e.pending ? e : null);
+          return;
+        }
+        if (e.kind === 'applied') {
+          // Auto-sync wrote a teammate's changes into the folder; the file watcher reloads the tree.
+          notify(`${e.by ? `${e.by}'s changes` : 'Changes from the workspace'} arrived: ${e.files} file${e.files === 1 ? '' : 's'} updated`);
+          void api.syncStatus(e.root).then((s) => e.root === rootRef.current && setSync(s)).catch(() => undefined);
+          setSyncNews((n) => (n?.kind === 'changed' ? null : n));
+          return;
+        }
         setSyncNews(e);
         if (e.kind === 'changed') setSync((s) => (s ? { ...s, remoteVersion: e.version, remoteUpdatedBy: e.by } : s));
       }),
-    [],
+    [notify],
   );
 
   // An upload or reload that got this folder to (or past) the announced version makes the notice stale.
@@ -814,7 +828,9 @@ export function App() {
       title={sync?.linked ? `Shared in ${sync.workspaceName ?? 'a workspace'}${sync.problem ? ` (${sync.problem})` : ''}` : 'Workspaces: share collections with your team'}
     >
       {sync?.linked ? `☁ ${sync.workspaceName ?? 'Shared'}` : 'Workspaces'}
-      {sync?.linked && sync.remoteVersion !== undefined && sync.version !== undefined && sync.remoteVersion > sync.version && <span className="update-dot" title="Newer version in the workspace" />}
+      {sync?.linked && ((sync.remoteVersion !== undefined && sync.version !== undefined && sync.remoteVersion > sync.version) || !!syncPending) && (
+        <span className="update-dot" title={syncPending ? `${syncPending.pending} change(s) here not shared yet` : 'Newer version in the workspace'} />
+      )}
     </button>
   );
   const workspacesDialog = modal === 'workspaces' && (
@@ -978,6 +994,16 @@ export function App() {
 
       {syncNews && (
         <SyncBanner event={syncNews} workspaceName={sync?.workspaceName} onReload={reloadFromWorkspace} onDismiss={() => setSyncNews(null)} />
+      )}
+      {!syncNews && syncPending?.message && (
+        <div className={`sync-banner ${syncPending.viewOnly ? '' : 'warn'}`} role="status" aria-label="Changes not shared yet">
+          <span className="grow">
+            <b>
+              {syncPending.pending} change{syncPending.pending === 1 ? '' : 's'} not shared yet.
+            </b>{' '}
+            {syncPending.message}
+          </span>
+        </div>
       )}
       <div className="main">
         <Sidebar

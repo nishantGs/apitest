@@ -144,7 +144,11 @@ export type PullResult =
 export type SyncEvent =
   | { root: string; kind: 'changed'; version: number; by?: string; name?: string }
   | { root: string; kind: 'deleted'; by?: string }
-  | { root: string; kind: 'removed'; reason: string };
+  | { root: string; kind: 'removed'; reason: string }
+  /** Auto-sync wrote the workspace's changes into the folder (M11b). */
+  | { root: string; kind: 'applied'; by?: string; files: number }
+  /** Auto-sync state: changes here not sent yet, and why. */
+  | { root: string; kind: 'state'; pending: number; message?: string; offline?: boolean; viewOnly?: boolean };
 
 export type UploadResult =
   | { ok: true; status: SyncStatus }
