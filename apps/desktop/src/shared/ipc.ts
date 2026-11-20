@@ -98,6 +98,8 @@ export const IPC = {
   syncStatus: 'sync:status',
   syncPull: 'sync:pull',
   syncEvent: 'sync:event',
+  lockAcquire: 'lock:acquire',
+  lockRelease: 'lock:release',
 } as const;
 
 export type WorkspaceRoleName = 'owner' | 'editor' | 'viewer';
@@ -148,7 +150,9 @@ export type SyncEvent =
   /** Auto-sync wrote the workspace's changes into the folder (M11b). */
   | { root: string; kind: 'applied'; by?: string; files: number }
   /** Auto-sync state: changes here not sent yet, and why. */
-  | { root: string; kind: 'state'; pending: number; message?: string; offline?: boolean; viewOnly?: boolean };
+  | { root: string; kind: 'state'; pending: number; message?: string; offline?: boolean; viewOnly?: boolean }
+  /** Edit locks in the open collection, by item id (M11b): who holds each, and whether it is you. */
+  | { root: string; kind: 'locks'; locks: Record<string, { name: string; mine: boolean }> };
 
 export type UploadResult =
   | { ok: true; status: SyncStatus }
@@ -514,4 +518,7 @@ export interface DesktopApi {
   pullFromWorkspace(root: string, force?: boolean): Promise<PullResult>;
   /** Someone else uploaded, deleted the collection, or removed you (for the open collection). */
   onSyncEvent(cb: (e: SyncEvent) => void): () => void;
+  /** Takes the edit lock on a request of the open shared collection. Not ok: someone else is editing it. */
+  acquireLock(root: string, itemId: string): Promise<{ ok: true } | { ok: false; holder: string }>;
+  releaseLock(root: string, itemId: string): Promise<void>;
 }

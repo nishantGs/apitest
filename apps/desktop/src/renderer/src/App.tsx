@@ -111,6 +111,10 @@ export function App() {
   const [syncNews, setSyncNews] = useState<SyncEvent | null>(null);
   /** Auto-sync: changes here not shared yet, and why (M11b). */
   const [syncPending, setSyncPending] = useState<Extract<SyncEvent, { kind: 'state' }> | null>(null);
+  /** Edit locks in the open shared collection: request id → holder (M11b). */
+  const [locks, setLocks] = useState<Record<string, { name: string; mine: boolean }>>({});
+  /** Requests we asked to lock (held, or refused: then retried once the holder lets go). */
+  const lockAsked = useRef(new Map<string, 'held' | 'denied'>());
   const [snippetFor, setSnippetFor] = useState<SnippetState | null>(null);
   const [moving, setMoving] = useState<MoveState | null>(null);
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
@@ -148,6 +152,8 @@ export function App() {
     setSync(null);
     setSyncNews(null);
     setSyncPending(null);
+    setLocks({});
+    lockAsked.current.clear();
     if (!openRoot) return;
     let live = true;
     void api
@@ -375,6 +381,10 @@ export function App() {
           setSyncPending(e.pending ? e : null);
           return;
         }
+        if (e.kind === 'locks') {
+          setLocks(e.locks);
+          return;
+        }
         if (e.kind === 'applied') {
           // Auto-sync wrote a teammate's changes into the folder; the file watcher reloads the tree.
           notify(`${e.by ? `${e.by}'s changes` : 'Changes from the workspace'} arrived: ${e.files} file${e.files === 1 ? '' : 's'} updated`);
@@ -387,6 +397,34 @@ export function App() {
       }),
     [notify],
   );
+
+  // Edit locks (M11b): a request with unsaved edits in a shared collection is locked for us while it stays
+  // unsaved, and released once it is saved or the edits are dropped. (The main process waits a moment before
+  // letting go, so the save is sent first; renderer timers are throttled in a background window.)
+  useEffect(() => {
+    const root = collection?.root;
+    if (!root || !sync?.linked) return;
+    const editing = new Set(tabs.flatMap((t) => (!isPage(t) && t.requestId && isDirty(t) ? [t.requestId] : [])));
+    for (const id of editing) {
+      const asked = lockAsked.current.get(id);
+      // Refused before: ask again once the other person let go.
+      if (asked === 'held' || (asked === 'denied' && locks[id] && !locks[id].mine)) continue;
+      lockAsked.current.set(id, 'held');
+      void api.acquireLock(root, id).then((res) => {
+        if (res.ok) return;
+        lockAsked.current.set(id, 'denied');
+        notify(`${res.holder} is editing this request. Your edits stay on this computer until they are done.`, true);
+      });
+    }
+    for (const [id, state] of [...lockAsked.current]) {
+      if (editing.has(id)) continue;
+      lockAsked.current.delete(id);
+      if (state === 'held') void api.releaseLock(root, id).catch(() => undefined);
+    }
+  }, [tabs, sync?.linked, collection?.root, locks, notify]);
+
+  /** Requests someone else is editing: id → their name. */
+  const lockedByOthers = useMemo(() => Object.fromEntries(Object.entries(locks).filter(([, l]) => !l.mine).map(([id, l]) => [id, l.name])), [locks]);
 
   // An upload or reload that got this folder to (or past) the announced version makes the notice stale.
   useEffect(() => {
@@ -1013,6 +1051,7 @@ export function App() {
           onSelect={(p) => openPath(p)}
           onAction={onAction}
           onOpenPage={(p) => openPage(p)}
+          lockedBy={lockedByOthers}
         />
 
         <div className="content">
@@ -1048,6 +1087,7 @@ export function App() {
                   draft={activeReq.draft}
                   path={activeReq.path}
                   dirty={isDirty(activeReq)}
+                  lockedBy={activeReq.requestId ? lockedByOthers[activeReq.requestId] : undefined}
                   sending={activeReq.sending}
                   onChange={(draft) => updateTab(activeReq.key, (t) => ({ ...t, draft }))}
                   onSend={() => void send(activeReq.key)}

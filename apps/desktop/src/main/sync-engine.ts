@@ -159,13 +159,16 @@ export class SyncEngine {
     const prev = this.folder(root).state;
     let state: EngineState = { pending: 0 };
     let pushed = false;
+    /** The server version this folder accounts for: what it synced last, or what our own push made. */
+    let known = link.version;
     if (dirty && prev.viewOnly && reason === 'local') {
       this.setState(root, { ...prev, pending: dirty });
       return;
     }
     if (dirty) {
       try {
-        await acc.client.changeItems(link.workspaceId, link.collectionId, { put: changed.map(bare), delete: deleted });
+        const res = await acc.client.changeItems(link.workspaceId, link.collectionId, { put: changed.map(bare), delete: deleted });
+        known = res.collection.version;
         pushed = true;
       } catch (err) {
         const status = statusOf(err);
@@ -232,7 +235,10 @@ export class SyncEngine {
       files: hashFiles(itemsToBundle(serverItems).files),
     });
     const files = written.length + removed.length;
-    if (files) this.deps.emit({ root, kind: 'applied', by, files });
+    // Only someone else's changes are announced: the server must be past what this folder knew of. A pass
+    // also rewrites files for other reasons (older-format files in the current format right after one's own
+    // first upload), which must not read as a teammate's change.
+    if (files && remote.collection.version > known) this.deps.emit({ root, kind: 'applied', by, files });
     this.setState(root, state);
   }
 }

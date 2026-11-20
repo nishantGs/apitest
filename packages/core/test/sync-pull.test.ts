@@ -78,6 +78,31 @@ describe('reload: applying a newer version to a linked folder', () => {
   });
 });
 
+describe('secrets in shared files survive a sync', () => {
+  it('a secret value still in an environment file moves to local state before the file is replaced', async () => {
+    // The demo collection is in the old format: the password's value sits in environments/local.yaml.
+    const tmp = await mkdtemp(path.join(tmpdir(), 'apitest-pull-secret-'));
+    dirs.push(tmp);
+    const root = path.join(tmp, 'demo');
+    const { cp } = await import('node:fs/promises');
+    await cp(demoDir, root, { recursive: true });
+    const before = await loadCollection(root);
+    const env = before.environments[0];
+    expect(env.variables.find((v) => v.key === 'password')).toMatchObject({ secret: true, value: 'secret' });
+
+    // What the server sends back never has the value.
+    const items = await collectionToItems(before);
+    await applyItemsToFolder(root, items);
+    const envFile = await readFile(path.join(root, 'environments', 'local.yaml'), 'utf8');
+    expect(envFile).not.toMatch(/: secret$/m);
+    expect((await readLocalState(root)).environments[env.id].password).toBe('secret');
+
+    // A local value already set wins, and nothing is moved twice.
+    const { keepSecretsLocal } = await import('../src/sync/pull.js');
+    expect(await keepSecretsLocal(root)).toBe(0);
+  });
+});
+
 describe('local changes since the last sync', () => {
   it('lists files edited, added and deleted here; formatting alone is not a change', async () => {
     const { root, synced } = await linkedCopy();

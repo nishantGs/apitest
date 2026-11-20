@@ -87,6 +87,9 @@ describe('auto-sync engine (M11b)', () => {
     // Nothing left to send on either side.
     await a.sync();
     await b.sync();
+    // Your own save is never announced to you as news.
+    await a.sync('remote');
+    expect(a.events.some((e) => e.kind === 'applied')).toBe(false);
     expect((await lead.listCollections(ws.id))[0].version).toBe(before + 1);
   });
 

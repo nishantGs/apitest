@@ -12,9 +12,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
+import WebSocket from 'ws';
 import { buildApp } from '../../server/dist/app.js';
 import { migrate, openPglite } from '../../server/dist/db.js';
-import { SyncClient } from '../../../packages/core/dist/index.js';
+import { SyncClient, itemHashes, writeItemsToFolder, writeSyncLink } from '../../../packages/core/dist/index.js';
 import { startFakeOidc } from '../../server/test/fake-oidc.mjs';
 
 const here = import.meta.dirname;
@@ -395,6 +396,150 @@ try {
     await ui('.tree-row.request', { hasText: 'List users (lead)' }).waitFor({ timeout: 10_000 });
     await ui('.tree-row.request', { hasText: 'Create user (Ada)' }).waitFor();
   });
+
+  // ---------- step 9: edit locks in the app ----------
+  /** The lead's app, as far as locks go: a WebSocket that can lock, unlock and wait for news. */
+  const leadSocket = async () => {
+    const sock = new WebSocket(`${base.replace('http', 'ws')}/api/ws`, { headers: { authorization: `Bearer ${lead.token}` } });
+    const queue = [];
+    const waiters = [];
+    sock.on('message', (raw) => {
+      const m = JSON.parse(String(raw));
+      const i = waiters.findIndex((w) => w.match(m));
+      if (i >= 0) waiters.splice(i, 1)[0].resolve(m);
+      else queue.push(m);
+    });
+    await new Promise((r) => sock.on('open', r));
+    const next = (match, ms = 10_000) =>
+      new Promise((resolve, reject) => {
+        const i = queue.findIndex(match);
+        if (i >= 0) return resolve(queue.splice(i, 1)[0]);
+        waiters.push({ match, resolve });
+        setTimeout(() => reject(new Error('no matching message')), ms);
+      });
+    sock.send(JSON.stringify({ type: 'subscribe', workspaceId: ws.id }));
+    await next((m) => m.type === 'subscribed');
+    return { sock, next };
+  };
+  const requestId = async (name) => {
+    const [remote] = await lead.listCollections(ws.id);
+    const { items } = await lead.getItems(ws.id, remote.id);
+    const it = items.find((i) => i.kind === 'request' && i.name === name);
+    return { remote, item: it };
+  };
+
+  await check('a request the lead is editing shows 🔒 Lead and opens read-only', async () => {
+    const { remote, item } = await requestId('List users (lead)');
+    const l = await leadSocket();
+    l.sock.send(JSON.stringify({ type: 'lock', workspaceId: ws.id, collectionId: remote.id, itemId: item.id }));
+    await l.next((m) => m.type === 'lock.ok');
+    const row = ui('.tree-row.request', { hasText: 'List users (lead)' });
+    await row.locator('.lock-tag', { hasText: 'Lead' }).waitFor({ timeout: 10_000 });
+    await row.click();
+    await ui('.lock-notice', { hasText: 'Lead is editing this request' }).waitFor();
+    assert.equal(await page.evaluate(() => document.querySelector('.request-editor .tab-body').inert), true);
+    assert.equal(await page.evaluate(() => document.querySelector('.request-editor .request-title').inert), true);
+    assert.equal(await ui('.url-bar button', { hasText: 'Save' }).isDisabled(), true);
+    assert.equal(await ui('.url-bar button', { hasText: 'Send' }).isDisabled(), false, 'reading and sending stay possible');
+
+    l.sock.send(JSON.stringify({ type: 'unlock', workspaceId: ws.id, collectionId: remote.id, itemId: item.id }));
+    await ui('.lock-notice').waitFor({ state: 'detached', timeout: 10_000 });
+    assert.equal(await row.locator('.lock-tag').count(), 0);
+    assert.equal(await page.evaluate(() => document.querySelector('.request-editor .tab-body').inert), false);
+    l.sock.close();
+  });
+
+  await check('editing takes the lock: the lead can’t save over it until Ada has saved', async () => {
+    const { remote, item } = await requestId('Create user (Ada)');
+    const l = await leadSocket();
+    // A step before saved this very request; its lock is let go 1.5 s after the save (so the save goes first),
+    // and editing again within that time would rightly keep it. Wait until it has gone.
+    const held = (await l.next((m) => m.type === 'locks')).locks.map((x) => x.itemId);
+    for (const id of held) await l.next((m) => m.type === 'lock.changed' && m.itemId === id && m.holder === null);
+    await ui('.tree-row.request', { hasText: 'Create user (Ada)' }).click();
+    await ui('input[aria-label="Request name"]').fill('Create user (Ada 2)');
+    const taken = await l.next((m) => m.type === 'lock.changed' && m.itemId === item.id && m.holder);
+    assert.equal(taken.holder.name, 'Ada Lovelace');
+
+    const { version, updatedAt, updatedBy, ...theirs } = item;
+    theirs.name = theirs.data.name = 'Create user (lead)';
+    await assert.rejects(lead.putItem(ws.id, remote.id, theirs), (err) => err.status === 423 && /^Ada Lovelace is editing “Create user \(Ada\)”/.test(err.message));
+
+    await page.keyboard.press('Control+s');
+    await serverHas('Create user (Ada 2)');
+    // The lock goes a moment after the save has gone up; then the lead's save is accepted.
+    await l.next((m) => m.type === 'lock.changed' && m.itemId === item.id && m.holder === null);
+    await lead.putItem(ws.id, remote.id, theirs);
+    await ui('.tree-row.request', { hasText: 'Create user (lead)' }).waitFor({ timeout: 10_000 });
+    l.sock.close();
+  });
+
+  // ---------- step 10: two apps on one workspace ----------
+  // The lead's own app, next to Ada's: signed in (a plain-text token is accepted, as on a machine without
+  // a keyring) and with a linked copy of the shared collection open.
+  const leadData = path.join(tmp, 'lead-user-data');
+  const leadRoot = path.join(tmp, 'lead-demo');
+  await mkdir(leadData, { recursive: true });
+  {
+    const [remote] = await lead.listCollections(ws.id);
+    const { collection, items } = await lead.getItems(ws.id, remote.id);
+    await writeItemsToFolder(leadRoot, items);
+    await writeSyncLink(leadRoot, { server: base, workspaceId: ws.id, collectionId: remote.id, version: collection.version, syncedAt: '', items: itemHashes(items) });
+    const me = (await lead.me()).user;
+    await writeFile(path.join(leadData, 'account.json'), JSON.stringify({ server: base, user: me, token: lead.token, encrypted: false }));
+    await writeFile(path.join(leadData, 'settings.json'), JSON.stringify({ lastCollection: leadRoot }));
+  }
+  const app2 = await electron.launch({ args: [appDir], cwd: appDir, env: { ...process.env, APITEST_USER_DATA: leadData, ELECTRON_RENDERER_URL: '' } });
+  const page2 = await app2.firstWindow();
+  page2.on('pageerror', (err) => console.error('\n[lead app error]', err));
+  const ui2 = (sel, opts) => page2.locator(sel, opts);
+  await ui2('.collection-name', { hasText: 'Demo API' }).waitFor();
+  await ui2('button.workspaces-btn.linked', { hasText: 'QA team' }).waitFor();
+  /** Renames the request in one app (Ctrl+S) and returns ms until the other app's sidebar shows it. */
+  const renameAndTime = async (from, to, editor, other) => {
+    await editor.locator('.tree-row.request', { hasText: from }).click();
+    await editor.locator('input[aria-label="Request name"]').fill(to);
+    const t0 = Date.now();
+    await editor.keyboard.press('Control+s');
+    await other.locator('.tree-row.request', { hasText: to }).waitFor({ timeout: 10_000 });
+    return Date.now() - t0;
+  };
+
+  try {
+    await check('two apps: each sees the other’s save within a moment', async () => {
+      const aToLead = await renameAndTime('Login v2', 'Login (two apps)', page, page2);
+      const leadToA = await renameAndTime('List users (lead)', 'List users (two apps)', page2, page);
+      console.log(`\n    (Ada → lead ${aToLead} ms, lead → Ada ${leadToA} ms)`);
+      // Saving waits 0.4 s to gather edits; the rest is the server round trip and the file watcher.
+      assert.ok(aToLead < 3000 && leadToA < 3000, `too slow: ${aToLead} / ${leadToA} ms`);
+    });
+
+    await check('two apps: a request the lead is editing is locked for Ada, with the lead’s name', async () => {
+      await page2.locator('.tree-row.request', { hasText: 'Get user (Ada)' }).click();
+      await page2.locator('input[aria-label="Request name"]').fill('Get user (lead editing)');
+      // Ada's app: the lock shows in the sidebar and in the editor, which is read-only.
+      const row = ui('.tree-row.request', { hasText: 'Get user (Ada)' });
+      await row.locator('.lock-tag', { hasText: 'Lead' }).waitFor({ timeout: 10_000 });
+      await row.click();
+      await ui('.lock-notice', { hasText: 'Lead is editing this request' }).waitFor();
+      assert.equal(await ui('.url-bar button', { hasText: 'Save' }).isDisabled(), true);
+      // A save that reaches the server anyway (a change made outside the app) is refused with the name and kept.
+      const file = path.join(demo, 'users', '02-get-user.yaml');
+      await writeFile(file, (await readFile(file, 'utf8')).replace('name: Get user (Ada)', 'name: Get user (outside edit)'), 'utf8');
+      await ui('[aria-label="Changes not shared yet"]', { hasText: 'Lead is editing “Get user (Ada)” right now' }).waitFor({ timeout: 10_000 });
+
+      // The lead saves: his version wins (he held the lock), the lock goes, and Ada's app gets his change.
+      await page2.keyboard.press('Control+s');
+      await row.locator('.lock-tag').waitFor({ state: 'detached', timeout: 10_000 });
+      await ui('.lock-notice').waitFor({ state: 'detached' });
+      // Ada's held-back edit is sent once the lock is gone (last writer wins), so it ends up on both sides.
+      await ui('.tree-row.request', { hasText: 'Get user (outside edit)' }).waitFor({ timeout: 10_000 });
+      await ui('[aria-label="Changes not shared yet"]').waitFor({ state: 'detached', timeout: 10_000 });
+      await ui2('.tree-row.request', { hasText: 'Get user (outside edit)' }).waitFor({ timeout: 10_000 });
+    });
+  } finally {
+    await Promise.race([app2.close().catch(() => undefined), new Promise((r) => setTimeout(r, 5000))]);
+  }
 
   await check('a deleted collection is announced; the files stay', async () => {
     const [remote] = await lead.listCollections(ws.id);

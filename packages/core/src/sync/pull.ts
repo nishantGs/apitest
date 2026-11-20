@@ -4,7 +4,8 @@ import { mkdir, readFile, readdir, rm, rmdir, writeFile } from 'node:fs/promises
 import path from 'node:path';
 import type { BundleFile } from '../bundle.js';
 import { loadCollection } from '../collection.js';
-import { LOCAL_DIR } from '../local-state.js';
+import { LOCAL_DIR, readLocalState, writeLocalState } from '../local-state.js';
+import type { CollectionItem, Variable } from '../types.js';
 import { collectionToItems, itemsToBundle, type SyncItem } from './items.js';
 
 /*
@@ -66,6 +67,37 @@ export function changedPaths(before: FileHashes, now: FileHashes): string[] {
   return [...all].filter((p) => before[p] !== now[p]).sort();
 }
 
+/**
+ * Moves secret values that are still in shared files (environments, collection.yaml, folder.yaml)
+ * into .apitest/local.yaml, unless a local value is set already. Returns how many were moved.
+ * Sync never sends secret values, so without this a sync would replace those files and lose them.
+ */
+export async function keepSecretsLocal(root: string): Promise<number> {
+  const col = await loadCollection(root);
+  const local = await readLocalState(root);
+  let moved = 0;
+  const keep = (target: Record<string, string>, vars: Variable[] | undefined) => {
+    for (const v of vars ?? []) {
+      if (!v.secret || v.value === undefined || v.value === '' || target[v.key] !== undefined) continue;
+      target[v.key] = v.value;
+      moved++;
+    }
+  };
+  for (const env of col.environments) keep((local.environments[env.id] ??= {}), env.variables);
+  keep(local.collection, col.variables);
+  const walk = (list: CollectionItem[]) => {
+    for (const it of list) {
+      if (it.kind !== 'folder') continue;
+      local.folders ??= {};
+      keep((local.folders[it.id] ??= {}), it.variables);
+      walk(it.items);
+    }
+  };
+  walk(col.items);
+  if (moved) await writeLocalState(root, local);
+  return moved;
+}
+
 export interface ApplyResult {
   written: string[];
   removed: string[];
@@ -82,6 +114,9 @@ export interface ApplyResult {
 export async function applyItemsToFolder(root: string, items: SyncItem[], opts: { remove?: (fullPath: string) => Promise<void> } = {}): Promise<ApplyResult> {
   const base = path.resolve(root);
   const next = itemsToBundle(items).files;
+  // Shared files are about to be replaced by versions that (rightly) carry no secret values: a secret
+  // whose value still sits in a shared file (an older or hand-written collection) moves to local state first.
+  if (existsSync(path.join(base, 'collection.yaml'))) await keepSecretsLocal(base);
   const current = existsSync(path.join(base, 'collection.yaml')) ? await sharedFiles(base) : {};
   const full = (p: string) => {
     const f = path.join(base, ...p.split('/'));

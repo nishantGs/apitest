@@ -30,13 +30,16 @@ interface Props {
   path?: string;
   root: string;
   environment?: string;
+  /** Someone else is editing this request (shared collection): show it read-only. */
+  lockedBy?: string;
 }
 
 type Tab = 'params' | 'headers' | 'body' | 'auth' | 'scripts' | 'assert' | 'extract' | 'settings';
 
 const count = (r?: Record<string, string>) => (r ? Object.keys(r).length : 0);
 
-export function RequestEditor({ draft, onChange, onSend, onSave, onShowCode, sending, dirty, path, root, environment }: Props) {
+export function RequestEditor({ draft, onChange, onSend, onSave, onShowCode, sending, dirty, path, root, environment, lockedBy }: Props) {
+  const locked = !!lockedBy;
   const [tab, setTab] = useState<Tab>('params');
   const def = draft.def;
   const set = (patch: Partial<RequestDef>) => onChange({ ...draft, def: { ...def, ...patch } });
@@ -59,8 +62,13 @@ export function RequestEditor({ draft, onChange, onSend, onSave, onShowCode, sen
   ];
 
   return (
-    <section className="request-editor">
-      <div className="request-title">
+    <section className={`request-editor ${locked ? 'locked' : ''}`}>
+      {locked && (
+        <div className="lock-notice" role="status">
+          🔒 <b>{lockedBy}</b> is editing this request. You can read and send it; editing opens up when they are done.
+        </div>
+      )}
+      <div className="request-title" inert={locked}>
         <input
           className="name-input"
           value={def.name}
@@ -71,6 +79,7 @@ export function RequestEditor({ draft, onChange, onSend, onSave, onShowCode, sen
         <span className="muted path-label">{path ?? 'unsaved'}</span>
       </div>
       <div className="url-bar">
+        <div className="url-fields" inert={locked}>
         <select
           className={`method-select ${METHOD_CLASS[def.method]}`}
           value={def.method}
@@ -89,10 +98,11 @@ export function RequestEditor({ draft, onChange, onSend, onSave, onShowCode, sen
           onEnter={onSend}
           ariaLabel="URL"
         />
+        </div>
         <button className="primary" onClick={onSend} disabled={sending} title="Send (Ctrl+Enter)">
           {sending ? 'Sending…' : 'Send'}
         </button>
-        <button onClick={onSave} disabled={!dirty && !!path} title="Save (Ctrl+S)">
+        <button onClick={onSave} disabled={(!dirty && !!path) || locked} title={locked ? `${lockedBy} is editing this request` : 'Save (Ctrl+S)'}>
           Save
         </button>
         <button className="code-btn" onClick={onShowCode} title="Code snippets: cURL, JavaScript, Python, C#, Go">
@@ -109,7 +119,7 @@ export function RequestEditor({ draft, onChange, onSend, onSave, onShowCode, sen
         ))}
       </div>
 
-      <div className="tab-body">
+      <div className="tab-body" inert={locked}>
         {tab === 'params' && (
           <>
             <p className="hint">Query parameters, added to the URL when sent. Values can use {'{{variables}}'}.</p>

@@ -405,6 +405,8 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     return res;
   });
   handle(IPC.syncStatus, (_e, root: string) => ws.syncStatus(checkRoot(root)));
+  handle(IPC.lockAcquire, (_e, root: string, itemId: string) => live.lock(checkRoot(root), String(itemId)));
+  handle(IPC.lockRelease, (_e, root: string, itemId: string) => live.unlock(checkRoot(root), String(itemId)));
   handle(IPC.syncPull, async (_e, root: string, force?: boolean) => {
     const r = checkRoot(root);
     const res = await ws.pullCollection(r, { force: force === true, remove: trash });

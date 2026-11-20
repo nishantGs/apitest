@@ -4,7 +4,7 @@ The sync server gives a team **shared workspaces**. A workspace holds collection
 
 The server is `apps/server` (Node, Fastify, PostgreSQL, WebSocket). This folder runs it with Docker Compose, next to PostgreSQL and Caddy (automatic HTTPS).
 
-> Status: the desktop app signs in (email/password, "Sign in with Google" and other providers), creates and joins workspaces, invites people, uploads and opens shared collections, and shows a notice with **Reload** when a teammate uploads (M11a). Saving single items and edit locks come next (M11b).
+> Status (M11 done): the desktop app signs in (email/password, "Sign in with Google" and other providers), creates and joins workspaces, invites people, and keeps shared collections in sync by itself: each save goes up as that one item, teammates' saves arrive within a second or two, and a request someone is editing is locked for everyone else (with their name). Changes made offline are sent later.
 
 ## Run it with Docker Compose
 

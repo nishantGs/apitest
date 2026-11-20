@@ -1,3 +1,4 @@
+import { appendFileSync } from 'node:fs';
 import { WebSocket } from 'undici';
 import { readSyncLink } from '@apitest/core';
 import type { SyncEvent } from '../shared/ipc.js';
@@ -36,7 +37,21 @@ interface Watch {
   me: string;
 }
 
+/** APITEST_DEBUG_SYNC=<file>: a timestamped log of lock requests and messages (for support; off by default). */
+const debugFile = process.env.APITEST_DEBUG_SYNC;
+const debug = (...parts: unknown[]) => {
+  if (debugFile) appendFileSync(debugFile, `${new Date().toISOString()} ${parts.join(' ')}
+`);
+};
+
 const PING_MS = 25_000;
+/** Held locks are renewed this often (the server keeps one for 60 s). */
+const RENEW_MS = 30_000;
+/** A lock is let go this long after the editor is done, so the save that ended the edit is sent first. */
+const RELEASE_DELAY_MS = 1500;
+
+type Holder = { userId: string; name: string };
+type LockReply = { type?: string; holder?: Holder; message?: string };
 
 export class LiveSync {
   private watch?: Watch;
@@ -49,6 +64,16 @@ export class LiveSync {
   /** Bumped on every watch change, so a late event from an old socket is ignored. */
   private generation = 0;
   private emit: Emit;
+  /** Who holds which item of the followed collection (from the server). */
+  private locks = new Map<string, Holder>();
+  /** Items this app holds a lock on: renewed while held, taken again after reconnecting. */
+  private mine = new Set<string>();
+  private renew?: NodeJS.Timeout;
+  /** Replies to lock requests, by message id. */
+  private replies = new Map<string, (m: LockReply) => void>();
+  /** Releases waiting for RELEASE_DELAY_MS, by item. */
+  private releasing = new Map<string, NodeJS.Timeout>();
+  private nextId = 0;
 
   constructor(private handlers: LiveHandlers) {
     this.emit = handlers.emit;
@@ -65,6 +90,10 @@ export class LiveSync {
     const gen = ++this.generation;
     this.close();
     this.watch = undefined;
+    this.mine.clear();
+    for (const t of this.releasing.values()) clearTimeout(t);
+    this.releasing.clear();
+    this.setLocks(new Map(), root);
     if (!root) return;
     const link = await readSyncLink(root);
     if (!link) return;
@@ -90,7 +119,10 @@ export class LiveSync {
   private close(): void {
     clearTimeout(this.retry);
     clearInterval(this.ping);
-    this.retry = this.ping = undefined;
+    clearInterval(this.renew);
+    this.retry = this.ping = this.renew = undefined;
+    for (const done of this.replies.values()) done({ type: 'closed' });
+    this.replies.clear();
     const s = this.socket;
     this.socket = undefined;
     if (s && s.readyState <= WebSocket.OPEN) {
@@ -121,13 +153,38 @@ export class LiveSync {
       this.backoff = 2000;
       socket.send(JSON.stringify({ type: 'subscribe', workspaceId: w.workspaceId }));
       this.ping = setInterval(() => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ type: 'ping' })), PING_MS);
+      clearInterval(this.renew);
+      this.renew = setInterval(() => {
+        for (const itemId of this.mine) this.sendLock('lock', itemId);
+      }, RENEW_MS);
     });
     socket.addEventListener('message', (ev) => {
       if (gen !== this.generation) return;
-      let msg: { type?: string; workspaceId?: string; collectionId?: string; version?: number; name?: string; by?: { id: string; name: string }; reason?: string };
+      let msg: {
+        type?: string;
+        id?: string;
+        workspaceId?: string;
+        collectionId?: string;
+        version?: number;
+        name?: string;
+        by?: { id: string; name: string };
+        reason?: string;
+        locks?: { collectionId: string; itemId: string; holder: Holder }[];
+      };
       try {
         msg = JSON.parse(String(ev.data));
       } catch {
+        return;
+      }
+      if (msg.id && this.replies.has(msg.id)) {
+        this.replies.get(msg.id)!(msg as LockReply);
+        this.replies.delete(msg.id);
+        return;
+      }
+      if (msg.type === 'locks' && msg.workspaceId === w.workspaceId) {
+        this.setLocks(new Map((msg.locks ?? []).filter((l) => l.collectionId === w.collectionId).map((l) => [l.itemId, l.holder])));
+        // Locks held before a reconnect are taken again.
+        for (const itemId of this.mine) this.sendLock('lock', itemId);
         return;
       }
       if (msg.type === 'subscribed') void this.catchUp(gen);
@@ -170,7 +227,12 @@ export class LiveSync {
     }
     if (msg.collectionId !== w.collectionId) return;
     if (msg.type === 'lock.changed') {
-      if (msg.holder === null && msg.itemId) this.handlers.onLockReleased(w.root, msg.itemId);
+      if (!msg.itemId) return;
+      const next = new Map(this.locks);
+      if (msg.holder) next.set(msg.itemId, msg.holder as Holder);
+      else next.delete(msg.itemId);
+      this.setLocks(next);
+      if (msg.holder === null) this.handlers.onLockReleased(w.root, msg.itemId);
       return;
     }
     if (msg.type === 'collection.deleted') {
@@ -183,5 +245,80 @@ export class LiveSync {
     const link = await readSyncLink(w.root);
     if (gen !== this.generation || (link && link.version >= msg.version)) return;
     this.handlers.onRemoteChange(w.root, msg.by?.name);
+  }
+
+  // ----- edit locks (M11b step 9) -----
+
+  private setLocks(next: Map<string, Holder>, root = this.watch?.root): void {
+    this.locks = next;
+    if (!root) return;
+    const me = this.watch?.me;
+    const locks: Record<string, { name: string; mine: boolean }> = {};
+    for (const [itemId, h] of next) locks[itemId] = { name: h.name, mine: h.userId === me };
+    this.emit({ root, kind: 'locks', locks });
+  }
+
+  private sendLock(type: 'lock' | 'unlock', itemId: string, id?: string): boolean {
+    const w = this.watch;
+    const s = this.socket;
+    debug('send', type, itemId, w ? 'following' : 'not following', s?.readyState === WebSocket.OPEN ? 'open' : 'not connected');
+    if (!w || !s || s.readyState !== WebSocket.OPEN) return false;
+    s.send(JSON.stringify({ type, workspaceId: w.workspaceId, collectionId: w.collectionId, itemId, ...(id ? { id } : {}) }));
+    return true;
+  }
+
+  /**
+   * Takes the edit lock on an item of the followed collection. `ok` when it
+   * is ours, or when there is nothing to lock against (not shared, offline:
+   * edits then wait in the sync engine). Not ok: someone else holds it.
+   */
+  async lock(root: string, itemId: string): Promise<{ ok: true } | { ok: false; holder: string }> {
+    const w = this.watch;
+    debug('lock()', itemId, w?.root === root ? 'this collection' : 'not followed', this.releasing.has(itemId) ? 'release pending' : '', this.mine.has(itemId) ? 'held' : '');
+    if (!w || w.root !== root) return { ok: true };
+    // Editing again before a pending release went out: just keep it.
+    const pendingRelease = this.releasing.get(itemId);
+    if (pendingRelease) {
+      clearTimeout(pendingRelease);
+      this.releasing.delete(itemId);
+      if (this.mine.has(itemId)) return { ok: true };
+    }
+    const id = `l${++this.nextId}`;
+    const reply = new Promise<LockReply>((resolve) => {
+      this.replies.set(id, resolve);
+      setTimeout(() => {
+        if (this.replies.delete(id)) resolve({ type: 'timeout' });
+      }, 5000);
+    });
+    // Wanted from now on: an unlock that comes before the server's reply (a quick edit and save) cancels it,
+    // so a late "lock.ok" can't put it back and keep renewing a lock nobody uses.
+    this.mine.add(itemId);
+    if (!this.sendLock('lock', itemId, id)) {
+      this.replies.delete(id);
+      return { ok: true };
+    }
+    const m = await reply;
+    debug('reply', itemId, m.type);
+    if (m.type === 'lock.ok') {
+      if (!this.mine.has(itemId)) this.sendLock('unlock', itemId); // released while we waited
+      return { ok: true };
+    }
+    this.mine.delete(itemId);
+    if (m.type === 'lock.denied' && m.holder) return { ok: false, holder: m.holder.name };
+    // Viewers get an error (their edits stay local anyway); a timeout means no answer: edit, and let sync sort it out.
+    return { ok: true };
+  }
+
+  unlock(root: string, itemId: string): void {
+    debug('unlock()', itemId, this.watch?.root === root ? 'this collection' : 'not followed', this.releasing.has(itemId) ? 'release pending' : '');
+    if (this.watch?.root !== root || this.releasing.has(itemId)) return;
+    this.releasing.set(
+      itemId,
+      setTimeout(() => {
+        this.releasing.delete(itemId);
+        this.mine.delete(itemId);
+        this.sendLock('unlock', itemId);
+      }, RELEASE_DELAY_MS),
+    );
   }
 }

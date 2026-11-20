@@ -101,6 +101,8 @@ const api: DesktopApi = {
   syncStatus: (root) => invoke(IPC.syncStatus, root),
   pullFromWorkspace: (root, force) => invoke(IPC.syncPull, root, force),
   onSyncEvent: (cb) => subscribe<SyncEvent>(IPC.syncEvent, cb),
+  acquireLock: (root, itemId) => invoke(IPC.lockAcquire, root, itemId),
+  releaseLock: (root, itemId) => invoke(IPC.lockRelease, root, itemId),
 };
 
 contextBridge.exposeInMainWorld('api', api);

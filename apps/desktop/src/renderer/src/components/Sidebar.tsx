@@ -25,6 +25,8 @@ interface Props {
   onAction: (a: TreeAction) => void;
   /** Opens a folder's page ('' = the collection's page). */
   onOpenPage: (folderPath: string) => void;
+  /** Requests someone else is editing (shared collection): request id → their name. */
+  lockedBy?: Record<string, string>;
 }
 
 interface Menu {
@@ -42,7 +44,7 @@ function canDrop(path: string, isFolder: boolean, target: string): boolean {
   return true;
 }
 
-export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onAction, onOpenPage }: Props) {
+export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onAction, onOpenPage, lockedBy }: Props) {
   const storeKey = `collapsed:${collection.root}`;
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(JSON.parse(storageGet(storeKey) ?? '[]')));
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -166,6 +168,11 @@ export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onActi
           >
             <span className={`method-tag ${METHOD_CLASS[r.method]}`}>{r.method === 'DELETE' ? 'DEL' : r.method}</span>
             <span className="tree-name">{r.name}</span>
+            {r.id && lockedBy?.[r.id] && (
+              <span className="lock-tag" title={`${lockedBy[r.id]} is editing this request`}>
+                🔒 {lockedBy[r.id]}
+              </span>
+            )}
             {dirtyPaths.has(it.path) && <span className="dirty-dot" title="Unsaved changes" />}
             {it.examples?.length ? (
               <button

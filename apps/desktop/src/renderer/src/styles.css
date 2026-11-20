@@ -2376,3 +2376,28 @@ input.invalid {
   background: var(--warn);
   vertical-align: middle;
 }
+
+/* ---------- edit locks (M11b step 9) ---------- */
+.lock-notice {
+  padding: 7px 12px;
+  background: color-mix(in srgb, var(--warn) 14%, var(--bg-2));
+  border-bottom: 1px solid var(--warn);
+  font-size: 13px;
+}
+.request-editor.locked .request-title,
+.request-editor.locked .url-fields,
+.request-editor.locked .tab-body {
+  opacity: 0.75;
+}
+.url-fields {
+  display: contents;
+}
+.lock-tag {
+  font-size: 11px;
+  color: var(--warn);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 90px;
+  flex-shrink: 1;
+}
