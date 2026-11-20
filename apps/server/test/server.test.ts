@@ -154,6 +154,97 @@ describe('M10: workspace, invitation, collection upload and download', () => {
   });
 });
 
+describe('M11b: item-level changes', () => {
+  /** A fresh workspace with the demo collection uploaded, and an editor and a viewer in it. */
+  async function setup() {
+    const wid = (await owner.createWorkspace(`Items ${Math.random().toString(36).slice(2, 7)}`)).id;
+    const col = await loadCollection(demoDir);
+    const first = await owner.uploadCollection(wid, col);
+    const { items } = await owner.getItems(wid, col.id);
+    const find = (name: string) => structuredClone(items.find((i) => i.name === name)!);
+    const strip = <T extends { version?: unknown; updatedAt?: unknown; updatedBy?: unknown }>({ version: _v, updatedAt: _u, updatedBy: _b, ...it }: T) => it;
+    return { wid, col, first, items, find, strip };
+  }
+
+  it('saving one item bumps the collection once and only that item changes', async () => {
+    const { wid, col, first, find, strip } = await setup();
+    const login = strip(find('Login'));
+    (login.data as { name: string }).name = login.name = 'Sign in';
+    const res = await owner.putItem(wid, col.id, login as never);
+    expect(res.collection.version).toBe(first.version + 1);
+    expect(res.changed).toEqual([{ id: login.id, kind: 'request' }]);
+
+    const changes = await owner.changesSince(wid, col.id, first.version);
+    expect(changes.items.map((i) => i.id)).toEqual([login.id]);
+    const { items } = await owner.getItems(wid, col.id);
+    expect(items.filter((i) => i.version === res.collection.version).map((i) => i.name)).toEqual(['Sign in']);
+
+    // Saving the same thing again changes nothing (no new version, no event).
+    const again = await owner.putItem(wid, col.id, login as never);
+    expect(again).toMatchObject({ collection: { version: res.collection.version }, changed: [] });
+  });
+
+  it('adds a request, deletes a folder with everything in it, and the result still downloads', async () => {
+    const { wid, col, first, items, find, strip } = await setup();
+    const users = find('Users');
+    const added = { ...strip(find('Get user')), id: '0190a3b4-0000-7000-8000-0000000000a1', name: 'Get user again', fileName: '05-get-again.yaml', sort: 9 };
+    (added.data as { name: string }).name = 'Get user again';
+    const res1 = await owner.changeItems(wid, col.id, { put: [added as never] });
+    expect(res1.changed).toEqual([{ id: added.id, kind: 'request' }]);
+
+    const res2 = await owner.deleteItem(wid, col.id, users.id);
+    const inUsers = [...items.filter((i) => i.parentId === users.id).map((i) => i.id), added.id];
+    expect(res2.changed.map((c) => c.id).sort()).toEqual([users.id, ...inUsers].sort());
+    expect(res2.changed.every((c) => c.deleted)).toBe(true);
+    expect(res2.collection.version).toBe(first.version + 2);
+
+    const dir = path.join(await temp('items'), 'c');
+    const { collection } = await owner.downloadCollection(wid, col.id, dir);
+    expect(flattenRequests(collection.items).map((r) => r.request.name)).toEqual(['Login']);
+    // Deleting it again is not an error, and changes nothing.
+    expect((await owner.deleteItem(wid, col.id, users.id)).changed).toEqual([]);
+  });
+
+  it('refuses changes that would break the collection, and leaves it as it was', async () => {
+    const { wid, col, first, find, strip } = await setup();
+    const err = (p: Promise<unknown>) => p.then(() => 'accepted', (e: SyncError) => `${e.status} ${e.code ?? ''}: ${e.message}`);
+    const orphan = strip(find('Login'));
+    orphan.parentId = '0190a3b4-0000-7000-8000-00000000dead';
+    expect(await err(owner.putItem(wid, col.id, orphan as never))).toMatch(/^400 invalid_items: .*has no parent/);
+    const clash = strip(find('Login'));
+    clash.id = '0190a3b4-0000-7000-8000-0000000000b2'; // a second item on 01-login.yaml
+    expect(await err(owner.putItem(wid, col.id, clash as never))).toMatch(/Two items would be written to 01-login\.yaml/);
+    expect(await err(owner.deleteItem(wid, col.id, col.id))).toMatch(/^400 .*itself can't be deleted/);
+    expect(await err(owner.changeItems(wid, col.id, {}))).toMatch(/Nothing to change/);
+    expect(await err(owner.putItem(wid, '0190a3b4-0000-7000-8000-0000000000c3', strip(find('Login')) as never))).toMatch(/^404 .*Upload it first/);
+    expect((await owner.listCollections(wid)).find((c) => c.id === col.id)!.version).toBe(first.version);
+  });
+
+  it('last writer wins per item; viewers cannot change items', async () => {
+    const { wid, col, find, strip } = await setup();
+    const ed = await owner.invite(wid, `ed-${wid.slice(-6)}@example.com`, 'editor');
+    const editor = s.client();
+    await editor.register({ email: ed.invitation.email, password: 'editor password', inviteToken: ed.token });
+    const vi = await owner.invite(wid, `vi-${wid.slice(-6)}@example.com`, 'viewer');
+    const viewer = s.client();
+    await viewer.register({ email: vi.invitation.email, password: 'viewer password', inviteToken: vi.token });
+
+    const mine = strip(find('List users'));
+    (mine.data as { name: string }).name = mine.name = 'List users (owner)';
+    const theirs = strip(find('List users'));
+    (theirs.data as { name: string }).name = theirs.name = 'List users (editor)';
+    await owner.putItem(wid, col.id, mine as never);
+    await editor.putItem(wid, col.id, theirs as never);
+    const { items } = await owner.getItems(wid, col.id);
+    const stored = items.find((i) => i.id === mine.id)!;
+    expect(stored.name).toBe('List users (editor)');
+    expect(stored.updatedBy).toBe(ed.invitation.email.split('@')[0]);
+
+    await expect(viewer.putItem(wid, col.id, mine as never)).rejects.toMatchObject({ status: 403 });
+    await expect(viewer.deleteItem(wid, col.id, mine.id)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
 describe('accounts and sign-in', () => {
   it('only the first user and invited people can sign up (invite mode)', async () => {
     await expect(s.client().register({ email: 'stranger@example.com', password: 'long enough' })).rejects.toMatchObject({ status: 403 });
@@ -269,7 +360,77 @@ describe('live updates over WebSocket', () => {
     const event = await next('collection.changed');
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(event).toMatchObject({ workspaceId, collectionId: col.id, version: summary.version, by: { name: 'Olivia Owner' } });
+    expect(event.items).toContainEqual({ id: req.request.id, kind: 'request' });
+
+    // An item-level save announces just that item.
+    const { items } = await owner.getItems(workspaceId, col.id);
+    const { version: _v, updatedAt: _u, updatedBy: _b, ...login } = structuredClone(items.find((i) => i.name === 'Login')!);
+    (login.data as { name: string }).name = login.name = 'Login (item save)';
+    const res = await owner.putItem(workspaceId, col.id, login as never);
+    expect(await next('collection.changed')).toMatchObject({ version: res.collection.version, items: [{ id: login.id, kind: 'request' }] });
     ws.close();
+  });
+
+  it('edit locks: others see who holds one, cannot take it, and their saves are refused until it is released', async () => {
+    const bob = s.client();
+    await bob.login('bob@example.com', 'bobs password');
+    const root = await richCollection();
+    const col = await loadCollection(root);
+    await owner.uploadCollection(workspaceId, col);
+    const { items } = await owner.getItems(workspaceId, col.id);
+    const { version: _v, updatedAt: _u, updatedBy: _b, ...login } = structuredClone(items.find((i) => i.kind === 'request' && i.fileName === '01-login.yaml')!);
+
+    const olivia = await connect(owner.token!);
+    olivia.ws.send(JSON.stringify({ type: 'subscribe', workspaceId }));
+    await olivia.next('subscribed');
+    olivia.ws.send(JSON.stringify({ type: 'lock', workspaceId, collectionId: col.id, itemId: login.id, id: 'l1' }));
+    expect(await olivia.next('lock.ok')).toMatchObject({ itemId: login.id, id: 'l1' });
+
+    // Bob joins: he is told about the lock, can't take it, and can't save over it.
+    const b = await connect(bob.token!);
+    b.ws.send(JSON.stringify({ type: 'subscribe', workspaceId }));
+    await b.next('subscribed');
+    expect((await b.next('locks')).locks).toEqual([{ workspaceId, collectionId: col.id, itemId: login.id, holder: { userId: expect.any(String), name: 'Olivia Owner' } }]);
+    b.ws.send(JSON.stringify({ type: 'lock', workspaceId, collectionId: col.id, itemId: login.id }));
+    expect(await b.next('lock.denied')).toMatchObject({ itemId: login.id, holder: { name: 'Olivia Owner' } });
+
+    const edited = structuredClone(login);
+    (edited.data as { name: string }).name = edited.name = 'Login (Bob)';
+    await expect(bob.putItem(workspaceId, col.id, edited as never)).rejects.toMatchObject({ status: 423, code: 'locked', message: expect.stringMatching(/^Olivia Owner is editing “.+” right now/) });
+    await expect(bob.deleteItem(workspaceId, col.id, login.id)).rejects.toMatchObject({ status: 423 });
+    // A whole upload that would change the locked request is refused too; one that leaves it alone is fine.
+    const bobItems = (await bob.getItems(workspaceId, col.id)).items.map(({ version, updatedAt, updatedBy, ...it }) => it);
+    await expect(bob.putItems(workspaceId, col.id, bobItems.map((i) => (i.id === login.id ? edited : i)) as never)).rejects.toMatchObject({ status: 423 });
+    const other = bobItems.find((i) => i.kind === 'request' && i.id !== login.id)!;
+    (other.data as { name: string }).name = other.name = `${other.name} (Bob)`;
+    await bob.putItem(workspaceId, col.id, other as never);
+
+    // The holder can save; releasing tells Bob, and then his save goes through.
+    await owner.putItem(workspaceId, col.id, { ...login, name: 'Login (Olivia)', data: { ...(login.data as object), name: 'Login (Olivia)' } } as never);
+    olivia.ws.send(JSON.stringify({ type: 'unlock', workspaceId, collectionId: col.id, itemId: login.id }));
+    expect(await b.next('lock.changed')).toMatchObject({ itemId: login.id, holder: null });
+    await bob.putItem(workspaceId, col.id, edited as never);
+    // Olivia heard her own lock taken and released.
+    expect(await olivia.next('lock.changed')).toMatchObject({ holder: { name: 'Olivia Owner' } });
+    expect(await olivia.next('lock.changed')).toMatchObject({ holder: null });
+
+    // A lock goes with its connection: Bob takes it, his app disconnects, Olivia sees it released.
+    b.ws.send(JSON.stringify({ type: 'lock', workspaceId, collectionId: col.id, itemId: login.id }));
+    await b.next('lock.ok');
+    expect(await olivia.next('lock.changed')).toMatchObject({ holder: { name: 'Bob' } });
+    b.ws.close();
+    expect(await olivia.next('lock.changed')).toMatchObject({ itemId: login.id, holder: null });
+    olivia.ws.close();
+  });
+
+  it('viewers cannot take locks', async () => {
+    const inv = await owner.invite(workspaceId, 'vic@example.com', 'viewer');
+    const vera = s.client();
+    await vera.register({ email: 'vic@example.com', password: 'vics password', inviteToken: inv.token });
+    const v = await connect(vera.token!);
+    v.ws.send(JSON.stringify({ type: 'lock', workspaceId, collectionId: '0190a3b4-0000-7000-8000-000000000001', itemId: '0190a3b4-0000-7000-8000-000000000002', id: 'x' }));
+    expect(await v.next('error')).toMatchObject({ id: 'x', message: expect.stringMatching(/Viewers can look but not change/) });
+    v.ws.close();
   });
 
   it('refuses unknown tokens and workspaces you are not in', async () => {

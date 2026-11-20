@@ -62,6 +62,12 @@ export interface RemoteCollectionSummary {
   updatedBy?: string;
 }
 
+/** What an item change did: the collection afterwards and the items written or deleted (empty: nothing changed). */
+export interface ItemChangeResult {
+  collection: RemoteCollectionSummary;
+  changed: { id: string; kind: SyncItem['kind']; deleted?: true }[];
+}
+
 /** A stored item, with its server-side bookkeeping. */
 export type RemoteItem = SyncItem & { version: number; updatedAt: string; updatedBy?: string };
 
@@ -243,6 +249,28 @@ export class SyncClient {
   /** Replaces a collection on the server with these items (creates it if new). */
   putItems(workspaceId: string, collectionId: string, items: SyncItem[]): Promise<RemoteCollectionSummary> {
     return this.call('PUT', `/workspaces/${enc(workspaceId)}/collections/${enc(collectionId)}`, { items });
+  }
+
+  /**
+   * Item-level change (M11b): `put` replaces or adds items by id, `delete`
+   * removes items with everything inside them. Last writer wins per item; the
+   * server checks the whole collection stays valid.
+   */
+  changeItems(workspaceId: string, collectionId: string, change: { put?: SyncItem[]; delete?: string[] }): Promise<ItemChangeResult> {
+    return this.call('PATCH', `/workspaces/${enc(workspaceId)}/collections/${enc(collectionId)}/items`, change);
+  }
+
+  putItem(workspaceId: string, collectionId: string, item: SyncItem): Promise<ItemChangeResult> {
+    return this.call('PUT', `/workspaces/${enc(workspaceId)}/collections/${enc(collectionId)}/items/${enc(item.id)}`, { item });
+  }
+
+  deleteItem(workspaceId: string, collectionId: string, itemId: string): Promise<ItemChangeResult> {
+    return this.call('DELETE', `/workspaces/${enc(workspaceId)}/collections/${enc(collectionId)}/items/${enc(itemId)}`);
+  }
+
+  /** Items changed after `since` (a collection version), deletions included (`deleted: true`). */
+  changesSince(workspaceId: string, collectionId: string, since: number): Promise<{ collection: RemoteCollectionSummary; items: (RemoteItem & { deleted?: boolean })[] }> {
+    return this.call('GET', `/workspaces/${enc(workspaceId)}/collections/${enc(collectionId)}/changes?since=${since}`);
   }
 
   getItems(workspaceId: string, collectionId: string): Promise<{ collection: RemoteCollectionSummary; items: RemoteItem[] }> {

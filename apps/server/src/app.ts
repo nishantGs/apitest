@@ -6,6 +6,7 @@ import { hashPassword, newToken, tokenHash, verifyPassword } from './crypto.js';
 import type { Db, Queryable } from './db.js';
 import { badRequest, conflict, forbidden, HttpError, notFound, unauthorized } from './errors.js';
 import { Hub } from './hub.js';
+import { Locks } from './locks.js';
 import { OidcService, type OidcClaims } from './oidc.js';
 
 export const SERVER_VERSION = '0.1.0';
@@ -84,6 +85,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
   const { db, config } = deps;
   const app = Fastify({ logger: deps.logger ? { level: config.logLevel } : false, bodyLimit: config.bodyLimit, trustProxy: true });
   const hub = new Hub();
+  const locks = new Locks((l) => hub.publish({ type: 'lock.changed', ...l }));
+  app.addHook('onClose', async () => locks.close());
   const oidc = new OidcService(db, config, deps.fetchFn);
   const loginLimiter = new Limiter(10, 10 * 60 * 1000);
   const signupLimiter = new Limiter(20, 60 * 60 * 1000);
@@ -510,6 +513,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
       }
       await q.query('update memberships set role = $3 where workspace_id = $1 and user_id = $2', [wid, uid, role]);
     });
+    if (role === 'viewer') locks.releaseUser(wid, uid);
     hub.publish({ type: 'members.changed', workspaceId: wid });
     return members(wid);
   });
@@ -527,6 +531,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
       }
       await q.query('delete from memberships where workspace_id = $1 and user_id = $2', [wid, uid]);
     });
+    locks.releaseUser(wid, uid);
     hub.drop(wid, uid === user.id ? 'You left the workspace' : 'You were removed from the workspace', uid);
     hub.publish({ type: 'members.changed', workspaceId: wid });
     return { ok: true };
@@ -641,6 +646,9 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     ...(r.updated_by_name ? { updatedBy: r.updated_by_name } : {}),
     ...(r.deleted_at ? { deleted: true } : {}),
   });
+  /** An item as clients send it: only the fields that describe it, none of the server's bookkeeping. */
+  const bare = (it: { id: string; kind: SyncItem['kind']; parentId: string | null; sort: number; name: string; fileName: string; data: unknown }): SyncItem =>
+    ({ id: it.id, kind: it.kind, parentId: it.parentId, sort: it.sort, name: it.name, fileName: it.fileName, data: it.data }) as SyncItem;
   const ITEM_COLUMNS = `i.id, i.kind, i.parent_id, i.sort, i.name, i.file_name, i.data, i.version, i.updated_at, u.name as updated_by_name, i.deleted_at`;
   const comparable = (it: { kind: string; parentId: string | null; sort: number; name: string; fileName: string; data: unknown }) =>
     stable({ kind: it.kind, parentId: it.parentId, sort: Number(it.sort), name: it.name, fileName: it.fileName, data: it.data });
@@ -652,6 +660,97 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     return collections(db, wid);
   });
 
+  /** Throws a 400 unless `list` is a complete, storable collection whose root is `cid`. */
+  function checkStorable(list: unknown, cid: string): SyncItem[] {
+    try {
+      // The same checks a download makes before writing files: a stored collection always writes back.
+      itemsToBundle(list);
+    } catch (err) {
+      throw badRequest(`The collection can't be stored: ${(err as Error).message}`, 'invalid_items');
+    }
+    const items = list as SyncItem[];
+    // Postgres can't store NUL in text; clients send such content as base64.
+    if (JSON.stringify(items).includes('\\u0000')) throw badRequest('Text with a NUL character must be sent as base64', 'invalid_items');
+    const root = items.find((i) => i.kind === 'collection')!;
+    if (root.id !== cid) throw badRequest(`The collection item's id (${root.id}) is not the id in the URL (${cid})`, 'invalid_items');
+    return items;
+  }
+
+  interface StoreResult {
+    /** Items written or deleted by this change (empty: nothing changed, the version stays). */
+    changed: { id: string; kind: SyncItem['kind']; deleted?: true }[];
+    summary: ReturnType<typeof collectionSummary>;
+  }
+
+  /**
+   * Makes the stored collection equal to `list` (already checked), inside a
+   * transaction that holds the collection row: unchanged items keep their
+   * version, changed and new ones get the next version, items not in the
+   * list become tombstones. Used by whole uploads and item changes alike.
+   */
+  async function storeCollection(q: Queryable, wid: string, cid: string, user: User, list: SyncItem[], existing: Map<string, ItemRow>, version: number): Promise<StoreResult> {
+    const root = list.find((i) => i.kind === 'collection')!;
+    const next = version + 1;
+    const changed: StoreResult['changed'] = [];
+    const toWrite = list.filter((it) => {
+      const ex = existing.get(it.id);
+      return !(ex && !ex.deleted_at && comparable(toItem(ex)) === comparable(it));
+    });
+    const incoming = new Set(list.map((i) => i.id));
+    const toDelete = [...existing.values()].filter((ex) => !incoming.has(ex.id) && !ex.deleted_at);
+    const held = locks.heldByOthers(wid, cid, [...toWrite.map((i) => i.id), ...toDelete.map((i) => i.id)], user.id);
+    if (held) {
+      const what = list.find((i) => i.id === held.itemId)?.name ?? existing.get(held.itemId)?.name ?? 'this item';
+      throw new HttpError(423, 'locked', `${held.holder.name} is editing “${what}” right now. Try again when they are done.`);
+    }
+    for (const it of toWrite) {
+      await q.query(
+        `insert into items (workspace_id, collection_id, id, kind, parent_id, sort, name, file_name, data, version, updated_by)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9::json, $10, $11)
+         on conflict (workspace_id, collection_id, id) do update set
+           kind = excluded.kind, parent_id = excluded.parent_id, sort = excluded.sort, name = excluded.name, file_name = excluded.file_name,
+           data = excluded.data, version = excluded.version, updated_by = excluded.updated_by, updated_at = now(), deleted_at = null`,
+        [wid, cid, it.id, it.kind, it.parentId, it.sort, String(it.name ?? ''), it.fileName, JSON.stringify(it.data), next, user.id],
+      );
+      changed.push({ id: it.id, kind: it.kind });
+    }
+    for (const ex of toDelete) {
+      await q.query('update items set deleted_at = now(), version = $4, updated_by = $5, updated_at = now() where workspace_id = $1 and collection_id = $2 and id = $3', [
+        wid,
+        cid,
+        ex.id,
+        next,
+        user.id,
+      ]);
+      changed.push({ id: ex.id, kind: ex.kind, deleted: true });
+    }
+    if (changed.length) {
+      await q.query('update collections set version = $3, name = $4, updated_at = now(), updated_by = $5 where workspace_id = $1 and id = $2', [wid, cid, next, root.name, user.id]);
+    }
+    return { changed, summary: (await collections(q, wid, cid))[0] };
+  }
+
+  /** The collection row (locked for this transaction) and all its items, tombstones included. */
+  async function lockCollection(q: Queryable, wid: string, cid: string): Promise<{ version: number; existing: Map<string, ItemRow> } | undefined> {
+    const [col] = await q.query<{ version: number }>('select version from collections where workspace_id = $1 and id = $2 for update', [wid, cid]);
+    if (!col) return undefined;
+    const rows = await q.query<ItemRow>(`select ${ITEM_COLUMNS} from items i left join users u on u.id = i.updated_by where i.workspace_id = $1 and i.collection_id = $2`, [wid, cid]);
+    return { version: Number(col.version), existing: new Map(rows.map((r) => [r.id, r])) };
+  }
+
+  function announce(wid: string, cid: string, user: User, result: StoreResult) {
+    if (!result.changed.length) return;
+    hub.publish({
+      type: 'collection.changed',
+      workspaceId: wid,
+      collectionId: cid,
+      name: result.summary.name,
+      version: result.summary.version,
+      by: { id: user.id, name: user.name },
+      items: result.changed,
+    });
+  }
+
   /**
    * Uploads a whole collection: the items replace what the server has. Items
    * that did not change keep their version; changed and new ones get the
@@ -662,64 +761,79 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     const { wid, cid } = req.params as { wid: string; cid: string };
     await requireRole(wid, user, 'editor');
     if (!isId(cid)) throw badRequest('The collection id must be a UUID');
-    const items = ((req.body ?? {}) as { items?: unknown }).items;
-    try {
-      // The same checks a download makes before writing files: a stored collection always writes back.
-      itemsToBundle(items);
-    } catch (err) {
-      throw badRequest(`The collection can't be stored: ${(err as Error).message}`, 'invalid_items');
-    }
-    const list = items as SyncItem[];
-    // Postgres can't store NUL in text; clients send such content as base64.
-    if (JSON.stringify(list).includes('\\u0000')) throw badRequest('Text with a NUL character must be sent as base64', 'invalid_items');
+    const list = checkStorable(((req.body ?? {}) as { items?: unknown }).items, cid);
     const root = list.find((i) => i.kind === 'collection')!;
-    if (root.id !== cid) throw badRequest(`The collection item's id (${root.id}) is not the id in the URL (${cid})`, 'invalid_items');
-
     const result = await db.tx(async (q) => {
       await q.query('insert into collections (workspace_id, id, name, updated_by) values ($1, $2, $3, $4) on conflict do nothing', [wid, cid, root.name, user.id]);
-      const [col] = await q.query<{ version: number }>('select version from collections where workspace_id = $1 and id = $2 for update', [wid, cid]);
-      const existing = new Map(
-        (await q.query<ItemRow>(`select ${ITEM_COLUMNS} from items i left join users u on u.id = i.updated_by where i.workspace_id = $1 and i.collection_id = $2`, [wid, cid])).map(
-          (r) => [r.id, r],
-        ),
-      );
-      const next = Number(col.version) + 1;
-      let changed = 0;
-      for (const it of list) {
-        const ex = existing.get(it.id);
-        if (ex && !ex.deleted_at && comparable(toItem(ex)) === comparable(it)) continue;
-        await q.query(
-          `insert into items (workspace_id, collection_id, id, kind, parent_id, sort, name, file_name, data, version, updated_by)
-           values ($1, $2, $3, $4, $5, $6, $7, $8, $9::json, $10, $11)
-           on conflict (workspace_id, collection_id, id) do update set
-             kind = excluded.kind, parent_id = excluded.parent_id, sort = excluded.sort, name = excluded.name, file_name = excluded.file_name,
-             data = excluded.data, version = excluded.version, updated_by = excluded.updated_by, updated_at = now(), deleted_at = null`,
-          [wid, cid, it.id, it.kind, it.parentId, it.sort, String(it.name ?? ''), it.fileName, JSON.stringify(it.data), next, user.id],
-        );
-        changed++;
-      }
-      const incoming = new Set(list.map((i) => i.id));
-      for (const ex of existing.values()) {
-        if (incoming.has(ex.id) || ex.deleted_at) continue;
-        await q.query('update items set deleted_at = now(), version = $4, updated_by = $5, updated_at = now() where workspace_id = $1 and collection_id = $2 and id = $3', [
-          wid,
-          cid,
-          ex.id,
-          next,
-          user.id,
-        ]);
-        changed++;
-      }
-      if (changed) {
-        await q.query('update collections set version = $3, name = $4, updated_at = now(), updated_by = $5 where workspace_id = $1 and id = $2', [wid, cid, next, root.name, user.id]);
-      }
-      return { changed, summary: (await collections(q, wid, cid))[0] };
+      const locked = (await lockCollection(q, wid, cid))!;
+      return storeCollection(q, wid, cid, user, list, locked.existing, locked.version);
     });
-    if (result.changed) {
-      hub.publish({ type: 'collection.changed', workspaceId: wid, collectionId: cid, name: result.summary.name, version: result.summary.version, by: { id: user.id, name: user.name } });
-    }
+    announce(wid, cid, user, result);
     return result.summary;
   });
+
+  /**
+   * Item-level changes (M11b): `put` items replace (or add) theirs by id;
+   * `delete` removes items with everything inside them (a folder's requests,
+   * a request's examples). Last writer wins per item. The whole collection is
+   * checked after the change, exactly like an upload, so it always stays
+   * storable. Returns the collection and what changed.
+   */
+  async function changeItems(req: FastifyRequest, put: unknown, del: unknown) {
+    const user = await requireUser(req);
+    const { wid, cid } = req.params as { wid: string; cid: string };
+    await requireRole(wid, user, 'editor');
+    if (!isId(cid)) throw notFound('No such collection in this workspace');
+    if (put !== undefined && !Array.isArray(put)) throw badRequest('put must be a list of items');
+    if (del !== undefined && (!Array.isArray(del) || del.some((d) => typeof d !== 'string'))) throw badRequest('delete must be a list of item ids');
+    const puts = (put ?? []) as SyncItem[];
+    const dels = (del ?? []) as string[];
+    if (!puts.length && !dels.length) throw badRequest('Nothing to change: send put and/or delete');
+    const result = await db.tx(async (q) => {
+      const locked = await lockCollection(q, wid, cid);
+      if (!locked) throw notFound('No such collection in this workspace. Upload it first.');
+      const current = new Map<string, SyncItem>();
+      for (const r of locked.existing.values()) if (!r.deleted_at) current.set(r.id, bare(toItem(r)));
+      for (const it of puts) {
+        if (!it || typeof it !== 'object' || !isId((it as SyncItem).id)) throw badRequest('Every item to put needs a valid id', 'invalid_items');
+        current.set(it.id, bare(it));
+      }
+      for (const id of dels) {
+        if (id === cid) throw badRequest("The collection item itself can't be deleted (delete the collection instead)");
+        if (!current.has(id)) continue; // already gone: deleting twice is fine
+        // The item and everything under it.
+        const doomed = new Set([id]);
+        for (let grew = true; grew; ) {
+          grew = false;
+          for (const it of current.values()) {
+            if (it.parentId && doomed.has(it.parentId) && !doomed.has(it.id)) {
+              doomed.add(it.id);
+              grew = true;
+            }
+          }
+        }
+        for (const d of doomed) current.delete(d);
+      }
+      const list = checkStorable([...current.values()], cid);
+      return storeCollection(q, wid, cid, user, list, locked.existing, locked.version);
+    });
+    announce(wid, cid, user, result);
+    return { collection: result.summary, changed: result.changed };
+  }
+
+  app.patch('/api/workspaces/:wid/collections/:cid/items', async (req) => {
+    const b = (req.body ?? {}) as { put?: unknown; delete?: unknown };
+    return changeItems(req, b.put, b.delete);
+  });
+
+  app.put('/api/workspaces/:wid/collections/:cid/items/:id', async (req) => {
+    const { id } = req.params as { id: string };
+    const item = ((req.body ?? {}) as { item?: SyncItem }).item;
+    if (!item || item.id !== id) throw badRequest('Send { item } with the id in the URL');
+    return changeItems(req, [item], undefined);
+  });
+
+  app.delete('/api/workspaces/:wid/collections/:cid/items/:id', async (req) => changeItems(req, undefined, [(req.params as { id: string }).id]));
 
   app.get('/api/workspaces/:wid/collections/:cid', async (req) => {
     const user = await requireUser(req);
@@ -773,10 +887,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
         return;
       }
       const client = hub.add(socket, user.id);
+      socket.on('close', () => locks.releaseOwner(client));
       const send = (msg: unknown) => socket.send(JSON.stringify(msg));
       send({ type: 'hello', user });
       socket.on('message', async (raw) => {
-        let msg: { type?: string; workspaceId?: string; id?: string };
+        let msg: { type?: string; workspaceId?: string; id?: string; collectionId?: string; itemId?: string };
         try {
           msg = JSON.parse(String(raw));
         } catch {
@@ -787,6 +902,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
             if (!(await membership(db, msg.workspaceId, user.id))) throw notFound('No such workspace');
             hub.subscribe(client, msg.workspaceId);
             send({ type: 'subscribed', workspaceId: msg.workspaceId, id: msg.id });
+            send({ type: 'locks', workspaceId: msg.workspaceId, locks: locks.inWorkspace(msg.workspaceId).map(({ expiresAt: _e, ...l }) => l) });
+          } else if ((msg.type === 'lock' || msg.type === 'unlock') && typeof msg.workspaceId === 'string' && isId(msg.collectionId) && isId(msg.itemId)) {
+            if (msg.type === 'unlock') {
+              locks.release(user.id, msg.workspaceId, msg.collectionId!, msg.itemId!);
+              send({ type: 'unlocked', itemId: msg.itemId, id: msg.id });
+            } else {
+              // Taking a lock needs edit rights, like saving does.
+              await requireRole(msg.workspaceId, user, 'editor');
+              const res = locks.acquire(client, msg.workspaceId, msg.collectionId!, msg.itemId!, { userId: user.id, name: user.name });
+              send(res.ok ? { type: 'lock.ok', itemId: msg.itemId, expiresAt: res.expiresAt, id: msg.id } : { type: 'lock.denied', itemId: msg.itemId, holder: res.holder, id: msg.id });
+            }
           } else if (msg.type === 'unsubscribe' && typeof msg.workspaceId === 'string') {
             hub.unsubscribe(client, msg.workspaceId);
             send({ type: 'unsubscribed', workspaceId: msg.workspaceId, id: msg.id });

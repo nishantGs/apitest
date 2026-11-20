@@ -83,9 +83,12 @@ JSON over HTTPS. Sign in, then send `Authorization: Bearer <token>`.
 | `GET /api/workspaces/<id>/collections` | Collections in the workspace. |
 | `PUT /api/workspaces/<id>/collections/<collectionId>` `{items}` | Upload a whole collection (editors and owners). Unchanged items keep their version. |
 | `GET /api/workspaces/<id>/collections/<collectionId>` | → `{collection, items}` |
+| `PATCH …/collections/<collectionId>/items` `{put?: [items], delete?: [ids]}` | Change single items (editors and owners): `put` replaces or adds items by id, `delete` removes items with everything inside them. Last writer wins per item; the whole collection is checked afterwards like an upload. → `{collection, changed}`. |
+| `PUT` / `DELETE …/collections/<collectionId>/items/<itemId>` | One item: `PUT {item}` saves it, `DELETE` removes it (and what is inside it). |
 | `GET …/collections/<collectionId>/changes?since=<version>` | Items changed after a version, deletions included. |
 | `DELETE …/collections/<collectionId>` | Delete it from the workspace. |
-| `GET /api/ws` (WebSocket) | Send `{"type":"subscribe","workspaceId":…}`; get `collection.changed`, `collection.deleted`, `members.changed`, `workspace.changed`, `workspace.removed` events. |
+| `GET /api/ws` (WebSocket) | Send `{"type":"subscribe","workspaceId":…}`; get the current `locks`, then `collection.changed` (with the `items` it touched), `collection.deleted`, `lock.changed`, `members.changed`, `workspace.changed`, `workspace.removed` events. |
+| Edit locks (over the WebSocket) | `{"type":"lock","workspaceId","collectionId","itemId"}` → `lock.ok` (yours for 60 s; send it again to renew) or `lock.denied` with the holder. `{"type":"unlock",…}` releases it; closing the connection releases all of its locks. Editors and owners only. While someone else holds a lock, saves, deletes and uploads that would change that item are refused with **423** `locked` ("Ada is editing "Login" right now"). Locks live in the server's memory (one process). |
 
 **Roles.** Viewers read. Editors also upload and delete collections. Owners also manage members, invitations and the workspace.
 

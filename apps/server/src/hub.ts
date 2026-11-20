@@ -8,9 +8,20 @@ import type { WebSocket } from 'ws';
  */
 
 export type HubEvent =
-  | { type: 'collection.changed'; workspaceId: string; collectionId: string; name: string; version: number; by: { id: string; name: string } }
+  | {
+      type: 'collection.changed';
+      workspaceId: string;
+      collectionId: string;
+      name: string;
+      version: number;
+      by: { id: string; name: string };
+      /** The items this change wrote or deleted. */
+      items: { id: string; kind: string; deleted?: true }[];
+    }
   | { type: 'collection.deleted'; workspaceId: string; collectionId: string; by: { id: string; name: string } }
   | { type: 'members.changed'; workspaceId: string }
+  /** An edit lock was taken (holder) or released / expired (holder null). */
+  | { type: 'lock.changed'; workspaceId: string; collectionId: string; itemId: string; holder: { userId: string; name: string } | null }
   | { type: 'workspace.changed'; workspaceId: string; name: string }
   | { type: 'workspace.removed'; workspaceId: string; reason: string };
 
