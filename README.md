@@ -1,50 +1,88 @@
 # apitest
 
-A lightweight API testing tool, similar to Postman but limited to the essentials. Collections are plain YAML files that you keep in git. The same engine runs in the desktop app and in the CLI, so the requests you build by hand also run as tests in CI.
+**API testing that lives in your repository.** apitest is a desktop app and a CLI for building, sending and testing HTTP requests, like Postman, but your collections are plain YAML files you keep in git. The requests you build by hand in the app run unchanged as tests in CI. Teams can share collections through their own self-hosted server, with live sync and edit locks.
 
-```
-packages/core   request engine: file format, variables, HTTP, assertions, runner, reports
-packages/cli    `apitest` command for terminals and CI
-apps/desktop    Electron desktop app
-examples/       demo API server and an example collection
-```
+![apitest](docs/images/hero-dark.png)
 
-## Quick start
+- **Plain files.** One YAML file per request. Collections diff, review and merge like code, and secrets never land in them.
+- **Desktop app.** Tabs, `{{variable}}` highlighting with hover values, assertions and extracts, a runner with data files and HTML reports, history, saved examples, code snippets, OAuth 2.0, cookies, proxies and client certificates.
+- **CLI for CI.** `apitest run` runs the same collections, with JUnit, JSON and HTML reports and clear exit codes.
+- **Import.** Postman collections and environments, OpenAPI 3 and Swagger 2.
+- **Teams.** Shared workspaces on your own server: sign in with Google (or email), invite people as owners, editors or viewers. Saves sync by themselves, a request someone is editing is locked for others, and offline changes are sent later.
+
+**→ New here? Read the illustrated [usage guide](docs/USAGE.md).**
+
+| | |
+| --- | --- |
+| ![Request and response](docs/images/request-response.png) | ![Runner](docs/images/runner.png) |
+| Send a request, see the response and its checks | Run a collection or folder, export a report |
+| ![Workspaces](docs/images/workspaces.png) | ![Edit lock](docs/images/edit-lock.png) |
+| Share a collection and invite your team | See who is editing what, live |
+
+## Get started
+
+**Windows installer:** run `apitest-setup-<version>.exe` (see [Installing on Windows](#installing-on-windows)).
+
+**From source** (Node 22, Windows PowerShell or any shell):
 
 ```bash
 npm install
 npm run build
-npm test
-
-# try the example
-npm run demo:server          # terminal 1: starts a demo API on :4010
-npm run demo:run             # terminal 2: runs examples/demo-collection
+npm run desktop:dev          # the desktop app, with hot reload
 ```
 
-## Desktop app
+On the welcome screen, choose **Try the sample collection** for a two-minute tour, or **Open or create** to open a folder.
+
+**Try the CLI against the demo API:**
 
 ```bash
-npm run desktop:dev          # start the app with hot reload
-npm run desktop:test         # build it and run the end-to-end smoke test
-npm run desktop:dist         # build the Windows installer: apps/desktop/release/apitest-setup-<version>.exe
-npm run test:installed -w @apitest/desktop   # install it silently, smoke-test the installed app, uninstall
+npm run demo:server          # terminal 1: a demo API on :4010
+npm run demo:run             # terminal 2: runs examples/demo-collection
+npm run demo:run:data        # the same, once per row of examples/data/users.csv, with an HTML report
 ```
 
-**Installing on Windows 10/11.** Run `apitest-setup-<version>.exe`. It asks whether to install for you only (no admin rights needed) or for everyone, and where; it adds Start menu and desktop shortcuts and an entry in Apps → Installed apps for uninstalling. Uninstalling never touches your collections or settings. The installer is not code-signed yet, so Windows SmartScreen may warn the first time: choose **More info → Run anyway**.
+**Share with your team:** run the sync server (`npm run server:start`, or Docker Compose for production: [deploy/README.md](deploy/README.md)), then in the app **Sign in** and **Workspaces**. See [Working as a team](docs/USAGE.md#10-working-as-a-team).
+
+## Repository
+
+```
+packages/core   request engine: file format, variables, HTTP, assertions, runner, reports, import, sync
+packages/cli    `apitest` command for terminals and CI
+apps/desktop    Electron desktop app
+apps/server     self-hosted sync server for shared workspaces
+deploy/         Docker Compose setup and the self-hosting guide
+docs/           usage guide, scripting reference, screenshots
+examples/       demo API server, an example collection, import fixtures
+```
+
+| Command | |
+| --- | --- |
+| `npm test` | unit and end-to-end tests (run `npm run build` first after changing core) |
+| `npm run desktop:test` | builds the app and drives it with Playwright (main and sync smoke tests) |
+| `npm run desktop:dist` | Windows installer in `apps/desktop/release/` |
+| `npm run docs:screenshots -w @apitest/desktop` | takes the screenshots in `docs/images/` again |
+
+## Installing on Windows
+
+Run `apitest-setup-<version>.exe`. It asks whether to install for you only (no admin rights needed) or for everyone, and where. It adds Start menu and desktop shortcuts, and an entry in Apps → Installed apps for uninstalling. Uninstalling never touches your collections or settings. The installer is not code-signed yet, so Windows SmartScreen may warn the first time: choose **More info → Run anyway**.
+
+## Desktop app in brief
+
+The [usage guide](docs/USAGE.md) walks through every screen with pictures; this is the short version.
 
 **First run.** The welcome screen opens a collection folder, imports one, or creates the **sample collection** (a short tour against httpbin.org; `apitest init <dir> --sample` writes the same one). Collections you opened before are listed under **Recent**. Until you hide it, a **Getting started** checklist (pick an environment, send, save, run) ticks itself off as you go.
 
-Open a collection folder (or an empty folder to start a new one), pick an environment, and send requests. Requests open in tabs; each tab keeps its own edits and last response. Drag requests and folders in the sidebar to move them. The theme follows your system, or pick light or dark in the top bar.
+Requests open in tabs; each tab keeps its own edits and last response. Drag requests and folders in the sidebar to move them. The theme follows your system, or pick light or dark in the top bar. Shortcuts: **Ctrl+K** go to a request by name, **Ctrl+N** new request, **Ctrl+Enter** send, **Ctrl+S** save, **Ctrl+W** close the tab, **Ctrl+Tab** / **Ctrl+Shift+Tab** switch tabs.
 
-Shortcuts: **Ctrl+K** go to a request by name, **Ctrl+N** new request, **Ctrl+Enter** send, **Ctrl+S** save the request back to its YAML file, **Ctrl+W** close the tab, **Ctrl+Tab** / **Ctrl+Shift+Tab** switch tabs.
+Variables that requests extract (such as a login token) are kept for the rest of the session, so you can send requests one by one in order. The **Runner** runs the saved files the same way the CLI does: data files (CSV or JSON), iterations, a delay, retries, **failures only**, **re-run failed**, and HTML, JUnit or JSON reports. **History** keeps your last 500 sends (secrets masked): search, send again, or compare two responses.
 
- Variables that requests extract (such as a login token) are kept for the rest of the session, so you can send requests one by one in order. The Runner tab runs the saved files the same way the CLI does: pick a **data file** (CSV or JSON) to run once per row, set iterations, a delay and retries, filter to **failures only**, **re-run failed** requests, and export HTML, JUnit or JSON reports. History keeps your last 500 sends (secrets masked): search it, send any entry again with one click, or tick two entries to compare their responses side by side.
+**Saved responses.** "Save as example" keeps a response under a name next to its request (`01-login.examples/200-ok.yaml`, committed with the collection). "Save body…" writes a response body to a file exactly as received (binary bodies included). Each request's last response is kept in `.apitest/cache/` and shown again when you reopen it.
 
-**Saved responses.** "Save as example" keeps a response under a name next to its request (`01-login.examples/200-ok.yaml`, committed with the collection); examples show in the sidebar under the request and open read-only, with "Compare with last response". "Save body…" writes a response body to a file exactly as received (PDFs, images and other binary bodies included), named from the server's `Content-Disposition` when it sends one. Each request's last response is kept in `.apitest/cache/` and shown again when you reopen it.
+**Auth, scripts and code.** OAuth 2.0 (client credentials, or authorization code with PKCE in a sign-in window). Pre-request and post-response JavaScript ([docs/scripting.md](docs/scripting.md)), with a Console tab. Folder and collection pages hold a description, variables, auth and scripts for everything inside. **</>** turns a request into cURL, JavaScript, Python, C# or Go code, with secrets masked unless you tick "Show secrets".
 
-**Auth, scripts and code.** The Auth tab has OAuth 2.0 (client credentials, or authorization code with PKCE: "Get new token" opens the provider's sign-in page in a window). The Scripts tab holds pre-request and post-response JavaScript ([docs/scripting.md](docs/scripting.md)); what scripts log shows in the response's Console tab. Click a folder (or the collection's name at the top of the sidebar) to open its page, like a request: **Overview** (a description), **Variables**, **Auth** and **Scripts** that apply to every request inside it; the chevron only folds the folder. The **</>** button next to Save turns the request into cURL, JavaScript fetch, Python requests, C# HttpClient or Go code, with secrets masked unless you tick "Show secrets".
+**Cookies and network.** Cookies are kept per environment and sent back like a browser would; **Cookies** in the top bar shows and edits them. **Settings** sets the proxy (system, custom with a bypass list, or none), TLS checking, extra CA certificates and client certificates per host.
 
-**Cookies and network.** Cookies that responses set are kept per environment and sent back to matching hosts, like a browser; **Cookies** in the top bar shows, edits and deletes them. **Settings** sets the proxy (system, custom with a bypass list, or none), TLS certificate checking, extra CA certificates and client certificates per host.
+**Teams.** **Sign in** connects to your team's server (Google, Microsoft, another OpenID Connect provider, or email and password). **Workspaces** creates or joins workspaces, invites people and shares collections. A shared collection stays a normal folder on your disk and keeps itself in sync. See [Sync server](#sync-server-shared-workspaces-self-hosted) below.
 
 ## Collection layout
 
@@ -184,7 +222,7 @@ The older format (`variables:` as a `key: value` map plus a `secrets:` list) sti
 Use `{{name}}` in URLs, headers, params, bodies, auth and assertion values. When the same name is defined in more than one place, the higher one in this list wins:
 
 1. values extracted during the run (or a single send in the app)
-2. the current row of a data file (data-driven runs, coming in a later milestone)
+2. the current row of a data file (data-driven runs)
 3. `--var key=value` on the CLI
 4. the environment: local value if set, otherwise shared value
 5. folder variables (`folder.yaml`) of the folders the request is in, the closest folder first: local value if set, otherwise shared value
@@ -281,19 +319,30 @@ Tested with the Petstore examples (Swagger 2 and OpenAPI 3), the GitHub REST API
 
 ## Sync server (shared workspaces, self-hosted)
 
-`apps/server` is the server for shared workspaces: accounts (email and password, optionally Google, Microsoft or any OpenID Connect provider), workspaces with owners, editors and viewers, invitations, collections stored item by item, and live change events over WebSocket. Each team runs its own (`deploy/docker-compose.yml`: server, PostgreSQL and Caddy for HTTPS). **Secrets and local values never leave your machine.** See [deploy/README.md](deploy/README.md) for setup and the API.
+`apps/server` is the server for shared workspaces. It provides:
+- **accounts:** email and password, optionally Google, Microsoft or any OpenID Connect provider
+- **workspaces** with owners, editors and viewers, and **invitations**
+- **collections stored item by item**, with live change events and **edit locks** over WebSocket
+
+Each team runs its own (`deploy/docker-compose.yml`: server, PostgreSQL and Caddy for HTTPS). **Secrets and local values never leave your machine.** See [deploy/README.md](deploy/README.md) for setup and the API.
 
 ```bash
 npm run build
-APITEST_PGLITE_DIR=./server-data npm run server:start   # try it locally: embedded database, no PostgreSQL needed
+APITEST_PGLITE_DIR=./server-data APITEST_PUBLIC_URL=http://localhost:3000 npm run server:start   # embedded database, no PostgreSQL needed
 ```
 
-The desktop app connects to it in the next milestone (M11). Today the API and core's `SyncClient` upload and download collections.
+In the app, a shared collection stays a normal folder on your disk (so the runner, the CLI and git keep working) and syncs by itself:
+- **Your saves:** each one goes up as just the requests that changed.
+- **Teammates' saves:** they are written into your folder as they happen.
+- **Editing:** a request someone is editing is read-only for the others, with their name.
+- **Changes that can't go yet** (offline, someone's edit lock, view-only) wait on your computer and are sent later.
+
+How-to with screenshots: [Working as a team](docs/USAGE.md#10-working-as-a-team).
 
 ## Roadmap
 
 See [MVP.md](MVP.md) for the milestones.
 
-- **Done:** core engine and CLI; desktop app; Postman, OpenAPI and Swagger import; apitest bundle export; ids and shared/local variables (M1); tabs and shortcuts (M2); variable highlighting and globals (M3); saved examples and binary responses (M4); OAuth 2.0, cookies, proxy, TLS and client certificates, code snippets (M5); sandboxed JavaScript scripts with a console (M6); data-driven runs, iterations, retries and HTML reports (M7); import of saved responses and re-import updates, Windows installer, first-run onboarding (M8); the self-hosted sync server (M10).
-- **Next:** the app on shared workspaces with live updates (M11), presence and shared run history (M12), git integration (M9).
+- **Done:** core engine and CLI; desktop app; Postman, OpenAPI and Swagger import; apitest bundle export; ids and shared/local variables (M1); tabs and shortcuts (M2); variable highlighting and globals (M3); saved examples and binary responses (M4); OAuth 2.0, cookies, proxy, TLS and client certificates, code snippets (M5); sandboxed JavaScript scripts with a console (M6); data-driven runs, iterations, retries and HTML reports (M7); import of saved responses and re-import updates, Windows installer, first-run onboarding (M8); the self-hosted sync server (M10); the app on shared workspaces: sign-in with Google, workspaces and invitations, auto-sync and edit locks (M11).
+- **Next:** presence and shared run history (M12), git integration in the app (M9).
 - **v2:** GraphQL, WebSocket, gRPC, contract tests, mock server, OS keychain for secrets.
