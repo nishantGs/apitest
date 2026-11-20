@@ -2341,3 +2341,38 @@ input.invalid {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* ---------- live sync notice (M11 step 4) ---------- */
+.sync-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-2));
+  border-bottom: 1px solid var(--accent);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.sync-banner.warn {
+  background: color-mix(in srgb, var(--warn) 14%, var(--bg-2));
+  border-bottom-color: var(--warn);
+}
+.sync-banner .grow {
+  overflow-wrap: anywhere;
+}
+.sync-files {
+  font-size: 12px;
+  margin: 2px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.update-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  vertical-align: middle;
+}

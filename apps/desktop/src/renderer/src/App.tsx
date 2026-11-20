@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Collection, CollectionItem, FolderItem, RequestDef, RequestItem, RequestResult, Variable } from '@apitest/core';
-import type { AccountInfo, SyncStatus, HistoryEntry, ImportOutcome, ImportPreview, ImportTarget, OnboardingState } from '@shared/ipc';
+import type { AccountInfo, SyncEvent, SyncStatus, HistoryEntry, ImportOutcome, ImportPreview, ImportTarget, OnboardingState } from '@shared/ipc';
 import { Sidebar, type TreeAction } from './components/Sidebar';
 import { RequestEditor } from './components/RequestEditor';
 import { ResponseViewer } from './components/ResponseViewer';
@@ -20,6 +20,7 @@ import { CookiesDialog } from './components/CookiesDialog';
 import { SettingsDialog } from './components/SettingsDialog';
 import { AccountDialog } from './components/AccountDialog';
 import { WorkspacesDialog } from './components/WorkspacesDialog';
+import { SyncBanner } from './components/SyncBanner';
 import { GettingStarted } from './components/GettingStarted';
 import { FolderPage } from './components/FolderPage';
 import {
@@ -106,6 +107,8 @@ export function App() {
   const [account, setAccount] = useState<AccountInfo | null>(null);
   /** Whether the open collection is shared in a workspace (.apitest/sync.json + the server). */
   const [sync, setSync] = useState<SyncStatus | null>(null);
+  /** Someone else changed the open collection's workspace (shown until reloaded or dismissed). */
+  const [syncNews, setSyncNews] = useState<SyncEvent | null>(null);
   const [snippetFor, setSnippetFor] = useState<SnippetState | null>(null);
   const [moving, setMoving] = useState<MoveState | null>(null);
   const [importPreview, setImportPreview] = useState<ImportPreview | null>(null);
@@ -141,6 +144,7 @@ export function App() {
   const accountUserId = account?.user?.id;
   useEffect(() => {
     setSync(null);
+    setSyncNews(null);
     if (!openRoot) return;
     let live = true;
     void api
@@ -358,6 +362,40 @@ export function App() {
       }),
     [syncTabs],
   );
+
+  // Live news from the sync server about the open collection (M11).
+  useEffect(
+    () =>
+      api.onSyncEvent((e) => {
+        if (e.root !== rootRef.current) return;
+        setSyncNews(e);
+        if (e.kind === 'changed') setSync((s) => (s ? { ...s, remoteVersion: e.version, remoteUpdatedBy: e.by } : s));
+      }),
+    [],
+  );
+
+  // An upload or reload that got this folder to (or past) the announced version makes the notice stale.
+  useEffect(() => {
+    if (syncNews?.kind === 'changed' && sync?.version !== undefined && sync.version >= syncNews.version) setSyncNews(null);
+  }, [sync, syncNews]);
+
+  /** Reload from the workspace; the open tabs follow (unsaved edits are kept). */
+  const reloadFromWorkspace = async (force: boolean) => {
+    const root = rootRef.current!;
+    const res = await api.pullFromWorkspace(root, force);
+    if (res.ok) {
+      setSync(res.status);
+      setSyncNews(null);
+      const col = await api.loadCollection(root).catch(() => null);
+      if (col && col.root === rootRef.current) {
+        setCollection(col);
+        syncTabs(col);
+      }
+      const n = res.written.length + res.removed.length;
+      notify(n ? `Reloaded from ${res.status.workspaceName}: ${n} file${n === 1 ? '' : 's'} updated` : 'Already up to date');
+    }
+    return res;
+  };
 
   const openFolder = async () => {
     if (!confirmDiscardAll()) return;
@@ -776,6 +814,7 @@ export function App() {
       title={sync?.linked ? `Shared in ${sync.workspaceName ?? 'a workspace'}${sync.problem ? ` (${sync.problem})` : ''}` : 'Workspaces: share collections with your team'}
     >
       {sync?.linked ? `☁ ${sync.workspaceName ?? 'Shared'}` : 'Workspaces'}
+      {sync?.linked && sync.remoteVersion !== undefined && sync.version !== undefined && sync.remoteVersion > sync.version && <span className="update-dot" title="Newer version in the workspace" />}
     </button>
   );
   const workspacesDialog = modal === 'workspaces' && (
@@ -937,6 +976,9 @@ export function App() {
         {themeButton}
       </header>
 
+      {syncNews && (
+        <SyncBanner event={syncNews} workspaceName={sync?.workspaceName} onReload={reloadFromWorkspace} onDismiss={() => setSyncNews(null)} />
+      )}
       <div className="main">
         <Sidebar
           collection={collection}

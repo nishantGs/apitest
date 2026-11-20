@@ -23,6 +23,11 @@ export interface SyncLink {
   version: number;
   /** ISO time of the last download or upload. */
   syncedAt: string;
+  /**
+   * SHA-256 of each shared file (collection-relative path) at that moment, to
+   * tell which files were changed here since (sync/pull.ts).
+   */
+  files?: Record<string, string>;
 }
 
 export const syncLinkPath = (root: string) => path.join(root, LOCAL_DIR, SYNC_LINK_FILE);
@@ -41,6 +46,9 @@ export async function readSyncLink(root: string): Promise<SyncLink | undefined> 
       collectionId: v.collectionId,
       version: Number(v.version) || 0,
       syncedAt: typeof v.syncedAt === 'string' ? v.syncedAt : '',
+      ...(v.files && typeof v.files === 'object' && !Array.isArray(v.files)
+        ? { files: Object.fromEntries(Object.entries(v.files).filter(([, h]) => typeof h === 'string')) as Record<string, string> }
+        : {}),
     };
   } catch {
     return undefined;

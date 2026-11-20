@@ -103,6 +103,7 @@ import { cookieJar, defaultNetworkSettings, networkOptions, resetCookieJar, save
 import { signIn } from './oauth-window.js';
 import { cancelSignIn, getAccount, register, setServer, signInWithPassword, signInWithProvider, signOut } from './account.js';
 import * as ws from './workspaces.js';
+import { LiveSync } from './live.js';
 
 /** Only folders the user picked (or reopened from settings) may be touched. */
 const allowedRoots = new Set<string>();
@@ -114,6 +115,8 @@ const runs = new Map<string, AbortController>();
 /** Data files the user chose in the open dialog; a run accepts no other path. */
 const pickedDataFiles = new Set<string>();
 let watchedRoot: string | undefined;
+/** Follows the watched collection's workspace on the sync server (M11). */
+let live: LiveSync;
 /** Parsed import files waiting for the user to confirm, by preview id. */
 const pendingImports = new Map<string, ImportResult[]>();
 /** Folders the user may create an imported collection in: picked in a dialog, or the default. */
@@ -327,13 +330,26 @@ function handle<A extends unknown[], R>(channel: string, fn: (e: IpcMainInvokeEv
 }
 
 export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
+  // Live news about the open collection's workspace goes to the window.
+  live = new LiveSync((e) => {
+    const win = getWindow();
+    if (win && !win.isDestroyed()) win.webContents.send(IPC.syncEvent, e);
+  });
+  /** Signing in or out changes who follows what: start again for the watched collection. */
+  const refollow = <T>(info: T): T => {
+    void live.follow(watchedRoot, { restart: true });
+    return info;
+  };
+
   // ----- sync server account (M11) -----
   handle(IPC.accountGet, () => getAccount());
-  handle(IPC.accountSetServer, (_e, server: string) => setServer(server));
-  handle(IPC.accountSignIn, (_e, email: string, password: string) => signInWithPassword(email, password));
-  handle(IPC.accountRegister, (_e, input: { email: string; password: string; name?: string; invitation?: string }) => register(input ?? { email: '', password: '' }));
+  handle(IPC.accountSetServer, async (_e, server: string) => refollow(await setServer(server)));
+  handle(IPC.accountSignIn, async (_e, email: string, password: string) => refollow(await signInWithPassword(email, password)));
+  handle(IPC.accountRegister, async (_e, input: { email: string; password: string; name?: string; invitation?: string }) =>
+    refollow(await register(input ?? { email: '', password: '' })),
+  );
   handle(IPC.accountProviderSignIn, async (_e, provider: string) => {
-    const info = await signInWithProvider(provider);
+    const info = refollow(await signInWithProvider(provider));
     // The browser had the focus; bring the app back.
     const win = getWindow();
     if (win) {
@@ -343,7 +359,7 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     return info;
   });
   handle(IPC.accountCancelSignIn, () => cancelSignIn());
-  handle(IPC.accountSignOut, () => signOut());
+  handle(IPC.accountSignOut, async () => refollow(await signOut()));
 
   // ----- workspaces (M11) -----
   handle(IPC.workspacesList, () => ws.listWorkspaces());
@@ -354,8 +370,21 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
   handle(IPC.workspaceInvitationWithdraw, (_e, wid: string, iid: string) => ws.withdrawInvitation(wid, iid));
   handle(IPC.workspaceMemberRole, (_e, wid: string, uid: string, role: WorkspaceRoleName) => ws.setMemberRole(wid, uid, role));
   handle(IPC.workspaceMemberRemove, (_e, wid: string, uid: string) => ws.removeMember(wid, uid));
-  handle(IPC.workspaceUpload, (_e, root: string, wid: string, force?: boolean) => ws.uploadCollection(checkRoot(root), wid, { force: force === true }));
+  handle(IPC.workspaceUpload, async (_e, root: string, wid: string, force?: boolean) => {
+    const r = checkRoot(root);
+    const res = await ws.uploadCollection(r, wid, { force: force === true });
+    // A first upload links the folder: start following its workspace.
+    if (res.ok && watchedRoot === r) void live.follow(r, { restart: true });
+    return res;
+  });
   handle(IPC.syncStatus, (_e, root: string) => ws.syncStatus(checkRoot(root)));
+  handle(IPC.syncPull, async (_e, root: string, force?: boolean) => {
+    const r = checkRoot(root);
+    const res = await ws.pullCollection(r, { force: force === true, remove: trash });
+    // The watcher picks the files up too; reloading now makes the window update at once.
+    if (res.ok) await stores.get(r)?.reload();
+    return res;
+  });
   handle(IPC.workspaceOpenCollection, async (_e, wid: string, cid: string) => {
     const opts: Electron.OpenDialogOptions = {
       title: 'Put the shared collection inside this folder',
@@ -429,6 +458,7 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     const r = checkRoot(root);
     const win = BrowserWindow.fromWebContents(e.sender) ?? undefined;
     const col = await (await storeFor(r, win)).reload();
+    void live.follow(r);
     const recent = (await getSettings()).recentCollections ?? [];
     await updateSettings({ lastCollection: r, recentCollections: [r, ...recent.filter((x) => x !== r)].slice(0, 8) });
     return col;
@@ -1055,6 +1085,7 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
 }
 
 export function stopAll(): void {
+  live?.stop();
   for (const c of runs.values()) c.abort();
   for (const s of stores.values()) void s.close();
 }

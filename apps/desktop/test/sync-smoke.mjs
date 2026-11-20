@@ -6,7 +6,7 @@
 // The system browser is replaced by this script: shell.openExternal is
 // patched in the main process to record the URL, which the script then
 // follows like a browser would (provider → server callback → /signed-in).
-import { cp, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -328,6 +328,81 @@ try {
     const res = await page.evaluate(([root, wid]) => window.api.uploadToWorkspace(root, wid).then(() => 'uploaded', (e) => e.message), [demo, ws.id]);
     assert.match(res, /viewers can.t upload/);
     await closeWorkspaces();
+  });
+
+  // ---------- step 4: live notice and reload ----------
+  /** The lead changes the shared collection: `fn` edits the items, then they are uploaded. */
+  const leadUploads = async (fn) => {
+    const [remote] = await lead.listCollections(ws.id);
+    const { items } = await lead.getItems(ws.id, remote.id);
+    const next = fn(items.map(({ version, updatedAt, updatedBy, ...it }) => it));
+    await lead.putItems(ws.id, remote.id, next);
+    return (await lead.listCollections(ws.id))[0];
+  };
+  const rename = (items, from, to) => {
+    const it = items.find((i) => i.kind === 'request' && i.name === from);
+    it.name = it.data.name = to;
+    return items;
+  };
+  const banner = () => ui('.sync-banner');
+
+  await check('a teammate’s upload shows a notice; Reload brings it in and keeps local secrets', async () => {
+    const localFile = path.join(demo, '.apitest', 'local.yaml');
+    await mkdir(path.dirname(localFile), { recursive: true });
+    const env = (await lead.getItems(ws.id, (await lead.listCollections(ws.id))[0].id)).items.find((i) => i.kind === 'environment');
+    const localYaml = `environments:\n  ${env.id}:\n    password: s3cret-local\n`;
+    await writeFile(localFile, localYaml, 'utf8');
+
+    // No notice before: Ada's own forced upload (step 13) made the lead's earlier change stale.
+    assert.equal(await banner().count(), 0, 'no stale notice');
+    const remote = await leadUploads((items) => rename(items, 'Login', 'Login v2').filter((i) => i.name !== 'Delete user'));
+    await banner().locator('text=Lead').waitFor({ timeout: 10_000 });
+    assert.match(await banner().textContent(), /uploaded changes to “Demo API” in QA team/);
+    await ui('button.workspaces-btn .update-dot').waitFor();
+    await banner().locator('button', { hasText: 'Reload' }).click();
+    await ui('.toast', { hasText: 'Reloaded from QA team' }).waitFor();
+    await banner().waitFor({ state: 'detached' });
+    await ui('.tree-row.request', { hasText: 'Login v2' }).waitFor();
+    await ui('.tree-row.request', { hasText: 'Delete user' }).waitFor({ state: 'detached' });
+    assert.equal(existsSync(path.join(demo, 'users', '04-delete-user.yaml')), false);
+    assert.equal(await readFile(localFile, 'utf8'), localYaml, 'local values untouched');
+    const link = JSON.parse(await readFile(path.join(demo, '.apitest', 'sync.json'), 'utf8'));
+    assert.equal(link.version, remote.version);
+    assert.equal(await ui('button.workspaces-btn .update-dot').count(), 0);
+  });
+
+  await check('files changed here since the last sync are named before Reload replaces them', async () => {
+    const file = path.join(demo, '01-login.yaml');
+    await writeFile(file, (await readFile(file, 'utf8')).replace('name: Login v2', 'name: Login (Ada)'), 'utf8');
+    await ui('.tree-row.request', { hasText: 'Login (Ada)' }).waitFor();
+
+    await leadUploads((items) => rename(items, 'Get user', 'Get user v2'));
+    await banner().locator('text=Lead').waitFor({ timeout: 10_000 });
+    await banner().locator('button', { hasText: 'Reload' }).click();
+    await banner().locator('text=You changed 1 file here since the last sync').waitFor();
+    assert.match(await banner().locator('.sync-files').textContent(), /01-login\.yaml/);
+    assert.match(await readFile(file, 'utf8'), /name: Login \(Ada\)/, 'nothing replaced yet');
+    await banner().locator('button', { hasText: 'Reload anyway' }).click();
+    await banner().waitFor({ state: 'detached' });
+    await ui('.tree-row.request', { hasText: 'Get user v2' }).waitFor();
+    await ui('.tree-row.request', { hasText: 'Login v2' }).waitFor();
+  });
+
+  await check('your own upload gives no notice', async () => {
+    const ada = (await lead.getWorkspace(ws.id)).members.find((m) => m.email === 'ada@example.com');
+    await lead.setMemberRole(ws.id, ada.userId, 'editor');
+    const res = await page.evaluate(([root, wid]) => window.api.uploadToWorkspace(root, wid), [demo, ws.id]);
+    assert.equal(res.ok, true);
+    await page.waitForTimeout(1500);
+    assert.equal(await banner().count(), 0);
+  });
+
+  await check('a deleted collection is announced; the files stay', async () => {
+    const [remote] = await lead.listCollections(ws.id);
+    await lead.deleteCollection(ws.id, remote.id);
+    await banner().locator('text=Lead deleted this collection from QA team').waitFor({ timeout: 10_000 });
+    await banner().locator('button', { hasText: 'OK' }).click();
+    assert.ok(existsSync(path.join(demo, 'collection.yaml')));
   });
 
   console.log('\nSync smoke test passed.');

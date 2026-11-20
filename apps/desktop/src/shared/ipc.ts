@@ -96,6 +96,8 @@ export const IPC = {
   workspaceUpload: 'workspace:upload',
   workspaceOpenCollection: 'workspace:open-collection',
   syncStatus: 'sync:status',
+  syncPull: 'sync:pull',
+  syncEvent: 'sync:event',
 } as const;
 
 export type WorkspaceRoleName = 'owner' | 'editor' | 'viewer';
@@ -132,6 +134,17 @@ export interface SyncStatus {
   /** Why the status could not be checked (not signed in, offline, removed…). */
   problem?: string;
 }
+
+export type PullResult =
+  | { ok: true; written: string[]; removed: string[]; status: SyncStatus }
+  /** Files were changed here since the last sync: pull again with force to replace them. */
+  | { ok: false; reason: 'local_changes'; files: string[]; message: string };
+
+/** Live news about the open collection's workspace (main → window). */
+export type SyncEvent =
+  | { root: string; kind: 'changed'; version: number; by?: string; name?: string }
+  | { root: string; kind: 'deleted'; by?: string }
+  | { root: string; kind: 'removed'; reason: string };
 
 export type UploadResult =
   | { ok: true; status: SyncStatus }
@@ -493,4 +506,8 @@ export interface DesktopApi {
   /** Asks for a parent folder, downloads the collection into a new folder there and links it. Returns its root, or null if cancelled. */
   openWorkspaceCollection(workspaceId: string, collectionId: string): Promise<string | null>;
   syncStatus(root: string): Promise<SyncStatus>;
+  /** Reload: brings the workspace's version into the folder. `force` replaces files changed here since the last sync. */
+  pullFromWorkspace(root: string, force?: boolean): Promise<PullResult>;
+  /** Someone else uploaded, deleted the collection, or removed you (for the open collection). */
+  onSyncEvent(cb: (e: SyncEvent) => void): () => void;
 }

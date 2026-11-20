@@ -13,6 +13,7 @@ export * from './sample.js';
 export * from './sync/items.js';
 export * from './sync/client.js';
 export * from './sync/link.js';
+export * from './sync/pull.js';
 export * from './importers/index.js';
 export * from './ids.js';
 export * from './local-state.js';

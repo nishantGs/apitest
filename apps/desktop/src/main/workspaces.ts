@@ -2,7 +2,13 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import {
   SyncError,
+  applyItemsToFolder,
+  changedPaths,
+  collectionToItems,
+  hashFiles,
+  itemsToBundle,
   loadCollection,
+  sharedFiles,
   readSyncLink,
   slugify,
   writeItemsToFolder,
@@ -10,7 +16,7 @@ import {
   type SyncClient,
   type SyncLink,
 } from '@apitest/core';
-import type { SyncStatus, UploadResult, WorkspaceDetail, WorkspaceInfo, WorkspaceRoleName } from '../shared/ipc.js';
+import type { PullResult, SyncStatus, UploadResult, WorkspaceDetail, WorkspaceInfo, WorkspaceRoleName } from '../shared/ipc.js';
 import { accountClient } from './account.js';
 
 /*
@@ -133,8 +139,17 @@ export async function uploadCollection(root: string, workspaceId: string, opts: 
         message: `${who} a newer version of "${remote.name}" (version ${remote.version}). Uploading now replaces their changes with yours.`,
       };
     }
-    const summary = await c.uploadCollection(workspaceId, collection);
-    const next: SyncLink = { server, workspaceId, workspaceName: workspace.name, collectionId: collection.id, version: summary.version, syncedAt: new Date().toISOString() };
+    const items = await collectionToItems(collection);
+    const summary = await c.putItems(workspaceId, collection.id, items);
+    const next: SyncLink = {
+      server,
+      workspaceId,
+      workspaceName: workspace.name,
+      collectionId: collection.id,
+      version: summary.version,
+      syncedAt: new Date().toISOString(),
+      files: hashFiles(itemsToBundle(items).files),
+    };
     await writeSyncLink(root, next);
     return {
       ok: true,
@@ -152,7 +167,60 @@ export async function openCollection(workspaceId: string, collectionId: string, 
     let dir = path.join(parentDir, base);
     for (let i = 2; existsSync(dir); i++) dir = path.join(parentDir, `${base}-${i}`);
     const { root } = await writeItemsToFolder(dir, items);
-    await writeSyncLink(root, { server, workspaceId, workspaceName: workspace.name, collectionId, version: collection.version, syncedAt: new Date().toISOString() });
+    await writeSyncLink(root, {
+      server,
+      workspaceId,
+      workspaceName: workspace.name,
+      collectionId,
+      version: collection.version,
+      syncedAt: new Date().toISOString(),
+      files: hashFiles(itemsToBundle(items).files),
+    });
     return root;
+  });
+}
+
+/**
+ * Reload: brings the workspace's current version into the linked folder.
+ * Refused (as data) when files were changed here since the last sync, unless
+ * `force`; the list says which. Removed files go through `remove` (the
+ * Recycle Bin in the app). .apitest/ is never touched.
+ */
+export async function pullCollection(root: string, opts: { force?: boolean; remove?: (fullPath: string) => Promise<void> } = {}): Promise<PullResult> {
+  const link = await readSyncLink(root);
+  if (!link) throw new Error('This collection is not shared in a workspace.');
+  return withClient(async (c, server) => {
+    if (server !== link.server) throw new Error(`This collection is shared on ${link.server}; you are signed in to ${server}.`);
+    if (!opts.force && link.files) {
+      const local = changedPaths(link.files, hashFiles(await sharedFiles(root)));
+      if (local.length) {
+        return {
+          ok: false,
+          reason: 'local_changes',
+          files: local,
+          message: `You changed ${local.length === 1 ? '1 file' : `${local.length} files`} here since the last sync. Reloading replaces ${local.length === 1 ? 'it' : 'them'} with the workspace's version.`,
+        };
+      }
+    }
+    const [{ workspace }, { collection, items }] = await Promise.all([c.getWorkspace(link.workspaceId), c.getItems(link.workspaceId, link.collectionId)]);
+    const res = await applyItemsToFolder(root, items, { remove: opts.remove });
+    const syncedAt = new Date().toISOString();
+    await writeSyncLink(root, { ...link, workspaceName: workspace.name, version: collection.version, syncedAt, files: res.hashes });
+    return {
+      ok: true,
+      written: res.written,
+      removed: res.removed,
+      status: {
+        linked: true,
+        server,
+        workspaceId: link.workspaceId,
+        workspaceName: workspace.name,
+        role: workspace.role,
+        version: collection.version,
+        remoteVersion: collection.version,
+        remoteUpdatedBy: collection.updatedBy,
+        syncedAt,
+      },
+    };
   });
 }

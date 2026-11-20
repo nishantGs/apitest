@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import { IPC, type DesktopApi, type RunEvent } from '../shared/ipc.js';
+import { IPC, type DesktopApi, type RunEvent, type SyncEvent } from '../shared/ipc.js';
 
 const invoke = (channel: string, ...args: unknown[]) => ipcRenderer.invoke(channel, ...args);
 
@@ -99,6 +99,8 @@ const api: DesktopApi = {
   uploadToWorkspace: (root, workspaceId, force) => invoke(IPC.workspaceUpload, root, workspaceId, force),
   openWorkspaceCollection: (workspaceId, collectionId) => invoke(IPC.workspaceOpenCollection, workspaceId, collectionId),
   syncStatus: (root) => invoke(IPC.syncStatus, root),
+  pullFromWorkspace: (root, force) => invoke(IPC.syncPull, root, force),
+  onSyncEvent: (cb) => subscribe<SyncEvent>(IPC.syncEvent, cb),
 };
 
 contextBridge.exposeInMainWorld('api', api);
