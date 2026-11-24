@@ -32,13 +32,15 @@ interface Props {
   environment?: string;
   /** Someone else is editing this request (shared collection): show it read-only. */
   lockedBy?: string;
+  /** Others viewing this request right now (M12 presence). */
+  alsoHere?: string[];
 }
 
 type Tab = 'params' | 'headers' | 'body' | 'auth' | 'scripts' | 'assert' | 'extract' | 'settings';
 
 const count = (r?: Record<string, string>) => (r ? Object.keys(r).length : 0);
 
-export function RequestEditor({ draft, onChange, onSend, onSave, onShowCode, sending, dirty, path, root, environment, lockedBy }: Props) {
+export function RequestEditor({ draft, onChange, onSend, onSave, onShowCode, sending, dirty, path, root, environment, lockedBy, alsoHere }: Props) {
   const locked = !!lockedBy;
   const [tab, setTab] = useState<Tab>('params');
   const def = draft.def;
@@ -76,6 +78,11 @@ export function RequestEditor({ draft, onChange, onSend, onSave, onShowCode, sen
           spellCheck={false}
           aria-label="Request name"
         />
+        {alsoHere && alsoHere.length > 0 && (
+          <span className="also-here" role="status">
+            Also here: {alsoHere.join(', ')}
+          </span>
+        )}
         <span className="muted path-label">{path ?? 'unsaved'}</span>
       </div>
       <div className="url-bar">

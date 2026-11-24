@@ -339,6 +339,9 @@ In the app, a shared collection stays a normal folder on your disk (so the runne
 - **Teammates' saves:** they are written into your folder as they happen.
 - **Editing:** a request someone is editing is read-only for the others, with their name.
 - **Changes that can't go yet** (offline, someone's edit lock, view-only) wait on your computer and are sent later.
+- **Presence:** teammates' initials show next to the request they have open.
+- **Team runs:** runner results are shared with the workspace (names, statuses, times and failures; never bodies, headers or secrets).
+- **Stop sharing:** turns the folder back into a plain collection, with the same ids.
 
 How-to with screenshots: [Working as a team](docs/USAGE.md#10-working-as-a-team).
 

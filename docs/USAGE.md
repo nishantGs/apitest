@@ -225,6 +225,26 @@ Once a collection is shared, there is nothing to upload or download:
 
 **Secrets and local values never leave your computer.** Teammates get the variable (marked secret) without its value and fill in their own.
 
+### See who's here
+
+In a shared collection, the sidebar shows teammates' initials next to the request they have open, and next to the **Share** button while they have the collection open. A request someone else is looking at says **Also here: <name>** above its URL. Hover over the initials to see the names.
+
+![Who is viewing a request](images/presence.png)
+
+### Team runs
+
+When you run a shared collection in the **Runner**, the results are shared with the workspace. Untick **Share results with <workspace>** to keep a run to yourself. **Team runs**, below the results, lists everyone's runs: who ran it, when, with which environment, and how many requests passed. Click a run to see what failed.
+
+![Team runs](images/team-runs.png)
+
+A shared run holds names, URLs, status codes, times and failure messages. It never includes response bodies, headers or secret values. The server keeps the last 200 runs per collection.
+
+### Stop sharing
+
+**Share → Stop sharing…** turns the folder back into a normal collection. The files and their ids stay as they are, so git, the runner and the CLI keep working; it just stops syncing. Tick **Also delete it from <workspace>** to remove it from the workspace for everyone (editors and owners only). Without that, it stays in the workspace for the others.
+
+This also works the other way round: a collection you keep in git can be shared (**Share**) and later unshared (**Stop sharing**), and its ids stay the same throughout.
+
 ## 11. Running tests in CI
 
 The CLI runs the same files:

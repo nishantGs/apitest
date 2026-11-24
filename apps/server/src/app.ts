@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import websocket from '@fastify/websocket';
-import { isId, itemsToBundle, uuidv7, type SyncItem } from '@apitest/core';
+import { invalidSharedRun, isId, itemsToBundle, uuidv7, type SharedRun, type SyncItem } from '@apitest/core';
+import { Presence, type PresenceChange } from './presence.js';
 import type { ServerConfig } from './config.js';
 import { hashPassword, newToken, tokenHash, verifyPassword } from './crypto.js';
 import type { Db, Queryable } from './db.js';
@@ -93,6 +94,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
   const hub = new Hub();
   const locks = new Locks((l) => hub.publish({ type: 'lock.changed', ...l }));
   app.addHook('onClose', async () => locks.close());
+  const presence = new Presence();
+  const announcePresence = (changes: PresenceChange[]) => {
+    for (const c of changes) hub.publish({ type: 'presence.changed', ...c });
+  };
   const oidc = new OidcService(db, config, deps.fetchFn);
   const loginLimiter = new Limiter(10, 10 * 60 * 1000);
   const signupLimiter = new Limiter(20, 60 * 60 * 1000);
@@ -635,6 +640,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
       await q.query('delete from memberships where workspace_id = $1 and user_id = $2', [wid, uid]);
     });
     locks.releaseUser(wid, uid);
+    announcePresence(presence.clearUser(wid, uid));
     hub.drop(wid, uid === user.id ? 'You left the workspace' : 'You were removed from the workspace', uid);
     hub.publish({ type: 'members.changed', workspaceId: wid });
     return { ok: true };
@@ -994,6 +1000,84 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     return { ok: true };
   });
 
+  // ---------- team runs (M12) ----------
+
+  /** Runs kept per collection; older ones are deleted when a new one comes in. */
+  const RUNS_KEPT = 200;
+  const RUN_MAX_BYTES = 2 * 1024 * 1024;
+
+  interface RunRow {
+    id: string;
+    user_id: string | null;
+    user_name: string;
+    created_at: Date;
+    run: SharedRun;
+  }
+  const toTeamRun = (r: RunRow, withResults: boolean) => ({
+    id: r.id,
+    by: { id: r.user_id ?? '', name: r.user_name },
+    createdAt: iso(r.created_at),
+    run: withResults ? r.run : { ...r.run, results: [] },
+  });
+
+  async function requireCollection(wid: string, cid: string): Promise<void> {
+    const [col] = isId(cid) ? await db.query('select 1 from collections where workspace_id = $1 and id = $2', [wid, cid]) : [];
+    if (!col) throw notFound('No such collection in this workspace');
+  }
+
+  /** Shares a run. Any member may, viewers too: running changes nothing in the collection. */
+  app.post('/api/workspaces/:wid/collections/:cid/runs', async (req) => {
+    const user = await requireUser(req);
+    const { wid, cid } = req.params as { wid: string; cid: string };
+    await requireRole(wid, user, 'viewer');
+    await requireCollection(wid, cid);
+    const run = ((req.body ?? {}) as { run?: unknown }).run;
+    const reason = invalidSharedRun(run);
+    if (reason) throw badRequest(`Not a run summary: ${reason}`, 'invalid_run');
+    const text = JSON.stringify(run);
+    if (Buffer.byteLength(text) > RUN_MAX_BYTES) throw badRequest('The run summary is too large', 'invalid_run');
+    if (text.includes('\\u0000')) throw badRequest('Text with a NUL character can not be stored', 'invalid_run');
+    const id = uuidv7();
+    const [row] = await db.query<RunRow>(
+      `insert into runs (id, workspace_id, collection_id, user_id, user_name, run) values ($1, $2, $3, $4, $5, $6::json)
+       returning id, user_id, user_name, created_at, run`,
+      [id, wid, cid, user.id, user.name || user.email, text],
+    );
+    await db.query(
+      `delete from runs where workspace_id = $1 and collection_id = $2 and id not in
+         (select id from runs where workspace_id = $1 and collection_id = $2 order by created_at desc, id desc limit ${RUNS_KEPT})`,
+      [wid, cid],
+    );
+    hub.publish({ type: 'run.added', workspaceId: wid, collectionId: cid, run: toTeamRun(row, false) });
+    return toTeamRun(row, true);
+  });
+
+  /** Newest first, without each run's results (the detail has them). */
+  app.get('/api/workspaces/:wid/collections/:cid/runs', async (req) => {
+    const user = await requireUser(req);
+    const { wid, cid } = req.params as { wid: string; cid: string };
+    await requireRole(wid, user, 'viewer');
+    await requireCollection(wid, cid);
+    const limit = Math.min(RUNS_KEPT, Math.max(1, Number((req.query as Record<string, unknown>).limit ?? 50) || 50));
+    const rows = await db.query<RunRow>(
+      `select id, user_id, user_name, created_at, run from runs where workspace_id = $1 and collection_id = $2 order by created_at desc, id desc limit ${limit}`,
+      [wid, cid],
+    );
+    return rows.map((r) => toTeamRun(r, false));
+  });
+
+  app.get('/api/workspaces/:wid/collections/:cid/runs/:rid', async (req) => {
+    const user = await requireUser(req);
+    const { wid, cid, rid } = req.params as { wid: string; cid: string; rid: string };
+    await requireRole(wid, user, 'viewer');
+    await requireCollection(wid, cid);
+    const [row] = isId(rid)
+      ? await db.query<RunRow>('select id, user_id, user_name, created_at, run from runs where workspace_id = $1 and collection_id = $2 and id = $3', [wid, cid, rid])
+      : [];
+    if (!row) throw notFound('No such run');
+    return toTeamRun(row, true);
+  });
+
   // ---------- live updates ----------
 
   await app.register(websocket, { options: { maxPayload: 64 * 1024 } });
@@ -1005,11 +1089,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
         return;
       }
       const client = hub.add(socket, user.id);
-      socket.on('close', () => locks.releaseOwner(client));
+      socket.on('close', () => {
+        locks.releaseOwner(client);
+        announcePresence(presence.clear(client));
+      });
       const send = (msg: unknown) => socket.send(JSON.stringify(msg));
       send({ type: 'hello', user });
       socket.on('message', async (raw) => {
-        let msg: { type?: string; workspaceId?: string; id?: string; collectionId?: string; itemId?: string };
+        let msg: { type?: string; workspaceId?: string; id?: string; collectionId?: string | null; itemId?: string | null };
         try {
           msg = JSON.parse(String(raw));
         } catch {
@@ -1021,6 +1108,17 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
             hub.subscribe(client, msg.workspaceId);
             send({ type: 'subscribed', workspaceId: msg.workspaceId, id: msg.id });
             send({ type: 'locks', workspaceId: msg.workspaceId, locks: locks.inWorkspace(msg.workspaceId).map(({ expiresAt: _e, ...l }) => l) });
+            send({ type: 'presence', workspaceId: msg.workspaceId, collections: presence.inWorkspace(msg.workspaceId) });
+          } else if (msg.type === 'view' && typeof msg.workspaceId === 'string') {
+            // What this app shows now: a request (itemId), the collection (itemId null), or nothing (collectionId null).
+            if (msg.collectionId === null || msg.collectionId === undefined) {
+              announcePresence(presence.clear(client, msg.workspaceId));
+            } else {
+              if (!isId(msg.collectionId) || (msg.itemId !== null && msg.itemId !== undefined && !isId(msg.itemId))) throw badRequest('collectionId and itemId must be ids');
+              if (!(await membership(db, msg.workspaceId, user.id))) throw notFound('No such workspace');
+              announcePresence(presence.set(client, { userId: user.id, name: user.name }, { workspaceId: msg.workspaceId, collectionId: msg.collectionId!, itemId: msg.itemId ?? null }));
+            }
+            send({ type: 'viewed', id: msg.id });
           } else if ((msg.type === 'lock' || msg.type === 'unlock') && typeof msg.workspaceId === 'string' && isId(msg.collectionId) && isId(msg.itemId)) {
             if (msg.type === 'unlock') {
               locks.release(user.id, msg.workspaceId, msg.collectionId!, msg.itemId!);
@@ -1033,6 +1131,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
             }
           } else if (msg.type === 'unsubscribe' && typeof msg.workspaceId === 'string') {
             hub.unsubscribe(client, msg.workspaceId);
+            announcePresence(presence.clear(client, msg.workspaceId));
             send({ type: 'unsubscribed', workspaceId: msg.workspaceId, id: msg.id });
           } else if (msg.type === 'ping') {
             send({ type: 'pong', id: msg.id });

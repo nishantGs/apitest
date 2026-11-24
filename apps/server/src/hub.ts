@@ -22,6 +22,10 @@ export type HubEvent =
   | { type: 'members.changed'; workspaceId: string }
   /** An edit lock was taken (holder) or released / expired (holder null). */
   | { type: 'lock.changed'; workspaceId: string; collectionId: string; itemId: string; holder: { userId: string; name: string } | null }
+  /** Who views what in a collection changed (M12): everyone viewing it now. */
+  | { type: 'presence.changed'; workspaceId: string; collectionId: string; viewers: { userId: string; name: string; itemId: string | null }[] }
+  /** Someone shared a run (M12); the run without its results. */
+  | { type: 'run.added'; workspaceId: string; collectionId: string; run: { id: string; by: { id: string; name: string }; createdAt: string; run: unknown } }
   | { type: 'workspace.changed'; workspaceId: string; name: string }
   | { type: 'workspace.removed'; workspaceId: string; reason: string };
 

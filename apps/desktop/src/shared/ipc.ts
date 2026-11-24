@@ -17,6 +17,7 @@ import type {
   RetryPolicy,
   RunSummary,
   SavedExample,
+  TeamRun,
 } from '@apitest/core';
 
 /** Channel names. Request/response channels use ipcMain.handle; events use webContents.send. */
@@ -103,6 +104,10 @@ export const IPC = {
   workspaceMove: 'workspace:move',
   sharedList: 'shared:list',
   sharedOpen: 'shared:open',
+  presenceView: 'presence:view',
+  runsList: 'runs:list',
+  runsGet: 'runs:get',
+  workspaceUnlink: 'workspace:unlink',
 } as const;
 
 export type WorkspaceRoleName = 'owner' | 'editor' | 'viewer';
@@ -187,7 +192,11 @@ export type SyncEvent =
   /** Auto-sync state: changes here not sent yet, and why. */
   | { root: string; kind: 'state'; pending: number; message?: string; offline?: boolean; viewOnly?: boolean }
   /** Edit locks in the open collection, by item id (M11b): who holds each, and whether it is you. */
-  | { root: string; kind: 'locks'; locks: Record<string, { name: string; mine: boolean }> };
+  | { root: string; kind: 'locks'; locks: Record<string, { name: string; mine: boolean }> }
+  /** Who else has the open shared collection open, and which request (itemId null: none) (M12). */
+  | { root: string; kind: 'presence'; viewers: { name: string; itemId: string | null }[] }
+  /** Someone shared a run of the open collection (M12); without its results. */
+  | { root: string; kind: 'run'; run: TeamRun };
 
 export type UploadResult =
   | { ok: true; status: SyncStatus }
@@ -257,6 +266,8 @@ export interface RunArgs {
   retries?: RetryPolicy;
   /** Only these request paths (re-run failed). */
   only?: string[];
+  /** Share the result with the collection's workspace (M12 team runs), when it is shared. */
+  share?: boolean;
 }
 
 /** A data file picked for a data-driven run. */
@@ -275,6 +286,8 @@ export type RunEvent =
   | { runId: string; type: 'requestStart'; name: string; path: string; index: number; total: number; iteration?: number }
   | { runId: string; type: 'result'; result: RequestResult; index: number; total: number }
   | { runId: string; type: 'done'; summary: RunSummary; stopped: boolean }
+  /** The run was shared with the workspace (M12), or why it could not be. */
+  | { runId: string; type: 'shared'; workspaceName?: string; error?: string }
   | { runId: string; type: 'error'; message: string };
 
 export interface HistoryEntry {
@@ -568,4 +581,12 @@ export interface DesktopApi {
   listShared(): Promise<SharedWorkspace[]>;
   /** Opens a shared collection: its folder here, or downloads it into Documents/apitest/<workspace>/ the first time. Returns the root. */
   openShared(workspaceId: string, collectionId: string): Promise<string>;
+  /** What the window shows now: a request of the open collection, or none (M12 presence). */
+  setViewing(root: string, itemId: string | null): Promise<void>;
+  /** Team runs of the open shared collection, newest first, without results (M12). */
+  listTeamRuns(root: string): Promise<TeamRun[]>;
+  /** One team run with its results. */
+  getTeamRun(root: string, runId: string): Promise<TeamRun>;
+  /** Stop sharing (M12): unlinks the folder (files stay, same ids); `remove` also deletes it from the workspace. */
+  unlinkCollection(root: string, remove: boolean): Promise<void>;
 }

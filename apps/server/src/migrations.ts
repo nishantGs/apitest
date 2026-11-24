@@ -136,4 +136,18 @@ create unique index workspaces_personal on workspaces (personal_of);
 alter table users add column email_verified boolean not null default false;
 update users set email_verified = true where exists (select 1 from invitations i where i.accepted_by = users.id and lower(i.email) = lower(users.email))
 `,
+  // M12: team runs. A run summary per row (no bodies, no headers: see core sync/runs.ts), the last 200 per collection.
+  `
+create table runs (
+  id uuid primary key,
+  workspace_id uuid not null,
+  collection_id uuid not null,
+  user_id uuid references users(id) on delete set null,
+  user_name text not null,
+  created_at timestamptz not null default now(),
+  run json not null,
+  foreign key (workspace_id, collection_id) references collections (workspace_id, id) on delete cascade
+);
+create index runs_collection on runs (workspace_id, collection_id, created_at desc)
+`,
 ];

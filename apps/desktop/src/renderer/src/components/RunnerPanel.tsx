@@ -1,8 +1,9 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { Collection, RequestResult, RetryPolicy, RunSummary } from '@apitest/core';
 import type { DataFileInfo, ReportFormat } from '@shared/ipc';
-import { allFolders, api, describeAssertion, errorMessage, METHOD_CLASS, statusClass } from '../lib/util';
+import { allFolders, api, describeAssertion, errorMessage, METHOD_CLASS, statusClass, storageGet, storageSet } from '../lib/util';
 import { ConsoleView } from './ResponseViewer';
+import { TeamRuns } from './TeamRuns';
 
 interface Props {
   collection: Collection;
@@ -10,6 +11,10 @@ interface Props {
   environment?: string;
   /** Folder chosen from the sidebar's "Run folder". Changes when the user picks another. */
   folderRequest: { folder: string; nonce: number } | null;
+  /** The collection is shared in this workspace: runs can be shared with it (M12 team runs). */
+  sharedIn?: string;
+  /** Goes up when someone shares a run: Team runs reload. */
+  teamRunsKey?: number;
 }
 
 interface Row {
@@ -27,7 +32,11 @@ function parseStatuses(text: string): number[] | null {
   return codes.every((n) => Number.isInteger(n) && n >= 100 && n <= 599) ? codes : null;
 }
 
-export function RunnerPanel({ collection, environment, folderRequest }: Props) {
+export function RunnerPanel({ collection, environment, folderRequest, sharedIn, teamRunsKey = 0 }: Props) {
+  /** Share results with the workspace (on by default; remembered per collection on this computer). */
+  const shareKey = `runner:share:${collection.root}`;
+  const [share, setShare] = useState(() => storageGet(shareKey) !== '0');
+  const [sharedKey, setSharedKey] = useState(0);
   const [folder, setFolder] = useState('');
   const [bail, setBail] = useState(false);
   const [delayMs, setDelayMs] = useState(0);
@@ -46,6 +55,8 @@ export function RunnerPanel({ collection, environment, folderRequest }: Props) {
   const [message, setMessage] = useState('');
   const [open, setOpen] = useState<Set<number>>(new Set());
   const runIdRef = useRef<string | null>(null);
+  /** The last run started here: its "shared" event comes after "done". */
+  const lastRunRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (folderRequest) setFolder(folderRequest.folder);
@@ -57,7 +68,7 @@ export function RunnerPanel({ collection, environment, folderRequest }: Props) {
   useEffect(
     () =>
       api.onRunEvent((e) => {
-        if (e.runId !== runIdRef.current) return;
+        if (e.type === 'shared' ? e.runId !== lastRunRef.current : e.runId !== runIdRef.current) return;
         switch (e.type) {
           case 'requestStart':
             setTotal(e.total);
@@ -73,6 +84,13 @@ export function RunnerPanel({ collection, environment, folderRequest }: Props) {
             runIdRef.current = null;
             setRunId(null);
             break;
+          case 'shared':
+            if (e.error) setMessage(`The results could not be shared: ${e.error}`);
+            else {
+              setMessage(`Results shared with ${e.workspaceName ?? 'the workspace'}`);
+              setSharedKey((k) => k + 1);
+            }
+            return;
           case 'error':
             setError(e.message);
             runIdRef.current = null;
@@ -101,6 +119,7 @@ export function RunnerPanel({ collection, environment, folderRequest }: Props) {
     try {
       const id = crypto.randomUUID();
       runIdRef.current = id;
+      lastRunRef.current = id;
       setRunId(id);
       await api.startRun({
         runId: id,
@@ -113,6 +132,7 @@ export function RunnerPanel({ collection, environment, folderRequest }: Props) {
         iterations: iterationCount,
         retries: policy,
         only,
+        share: !!sharedIn && share,
       });
     } catch (err) {
       runIdRef.current = null;
@@ -228,6 +248,20 @@ export function RunnerPanel({ collection, environment, folderRequest }: Props) {
         <label className="check">
           <input type="checkbox" checked={bail} disabled={busy} onChange={(e) => setBail(e.target.checked)} /> Stop at first failure
         </label>
+        {sharedIn && (
+          <label className="check" title="Everyone in the workspace sees the results under Team runs: names, statuses, times and failures. Never bodies, headers or secrets.">
+            <input
+              type="checkbox"
+              checked={share}
+              disabled={busy}
+              onChange={(e) => {
+                setShare(e.target.checked);
+                storageSet(shareKey, e.target.checked ? '1' : '0');
+              }}
+            />{' '}
+            Share results with {sharedIn}
+          </label>
+        )}
         <span className="muted">Environment: {collection.environments.find((e) => e.id === environment)?.name ?? 'none'}</span>
         <span className="spacer" />
         {busy ? (
@@ -341,6 +375,7 @@ export function RunnerPanel({ collection, environment, folderRequest }: Props) {
         })}
         {failedOnly && rows.length > 0 && shown.length === 0 && <li className="muted run-empty">No failures{busy ? ' so far' : ''}.</li>}
       </ul>
+      {sharedIn && <TeamRuns root={collection.root} workspaceName={sharedIn} refreshKey={teamRunsKey + sharedKey} />}
     </section>
   );
 }

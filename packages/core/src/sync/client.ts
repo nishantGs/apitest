@@ -1,5 +1,5 @@
 import { request } from 'undici';
-import type { Collection } from '../types.js';
+import type { Collection, SharedRun, TeamRun } from '../types.js';
 import { collectionToItems, writeItemsToFolder, type SyncItem } from './items.js';
 
 /*
@@ -309,6 +309,22 @@ export class SyncClient {
 
   deleteCollection(workspaceId: string, collectionId: string): Promise<void> {
     return this.call('DELETE', `/workspaces/${enc(workspaceId)}/collections/${enc(collectionId)}`);
+  }
+
+  // ----- team runs (M12) -----
+
+  /** Shares a run summary (see toSharedRun) with the workspace. Any member may. */
+  addRun(workspaceId: string, collectionId: string, run: SharedRun): Promise<TeamRun> {
+    return this.call('POST', `/workspaces/${enc(workspaceId)}/collections/${enc(collectionId)}/runs`, { run });
+  }
+
+  /** The collection's shared runs, newest first. The list leaves out each run's results; getRun has them. */
+  listRuns(workspaceId: string, collectionId: string, limit = 50): Promise<TeamRun[]> {
+    return this.call('GET', `/workspaces/${enc(workspaceId)}/collections/${enc(collectionId)}/runs?limit=${limit}`);
+  }
+
+  getRun(workspaceId: string, collectionId: string, runId: string): Promise<TeamRun> {
+    return this.call('GET', `/workspaces/${enc(workspaceId)}/collections/${enc(collectionId)}/runs/${enc(runId)}`);
   }
 }
 

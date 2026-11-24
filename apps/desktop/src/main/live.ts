@@ -1,6 +1,6 @@
 import { appendFileSync } from 'node:fs';
 import { WebSocket } from 'undici';
-import { readSyncLink } from '@apitest/core';
+import { readSyncLink, type TeamRun } from '@apitest/core';
 import type { SyncEvent } from '../shared/ipc.js';
 import { accountClient } from './account.js';
 import { syncStatus } from './workspaces.js';
@@ -51,6 +51,7 @@ const RENEW_MS = 30_000;
 const RELEASE_DELAY_MS = 1500;
 
 type Holder = { userId: string; name: string };
+type Viewer = { userId: string; name: string; itemId: string | null };
 type LockReply = { type?: string; holder?: Holder; message?: string };
 
 export class LiveSync {
@@ -74,6 +75,8 @@ export class LiveSync {
   /** Releases waiting for RELEASE_DELAY_MS, by item. */
   private releasing = new Map<string, NodeJS.Timeout>();
   private nextId = 0;
+  /** What this app shows (M12 presence): sent when following that root, and again after every reconnect. */
+  private viewing?: { root: string; itemId: string | null };
 
   constructor(private handlers: LiveHandlers) {
     this.emit = handlers.emit;
@@ -94,6 +97,7 @@ export class LiveSync {
     for (const t of this.releasing.values()) clearTimeout(t);
     this.releasing.clear();
     this.setLocks(new Map(), root);
+    if (root) this.emit({ root, kind: 'presence', viewers: [] });
     if (!root) return;
     const link = await readSyncLink(root);
     if (!link) return;
@@ -170,6 +174,7 @@ export class LiveSync {
         by?: { id: string; name: string };
         reason?: string;
         locks?: { collectionId: string; itemId: string; holder: Holder }[];
+        collections?: { collectionId: string; viewers: Viewer[] }[];
       };
       try {
         msg = JSON.parse(String(ev.data));
@@ -187,7 +192,15 @@ export class LiveSync {
         for (const itemId of this.mine) this.sendLock('lock', itemId);
         return;
       }
-      if (msg.type === 'subscribed') void this.catchUp(gen);
+      if (msg.type === 'presence' && msg.workspaceId === w.workspaceId) {
+        const mine = (msg.collections ?? []).find((c) => c.collectionId === w.collectionId);
+        this.setViewers(mine?.viewers ?? []);
+        return;
+      }
+      if (msg.type === 'subscribed') {
+        this.sendView();
+        void this.catchUp(gen);
+      }
       else if (msg.workspaceId === w.workspaceId) void this.onEvent(gen, msg);
     });
     const retry = () => {
@@ -217,7 +230,18 @@ export class LiveSync {
 
   private async onEvent(
     gen: number,
-    msg: { type?: string; collectionId?: string; itemId?: string; holder?: unknown; version?: number; name?: string; by?: { id: string; name: string }; reason?: string },
+    msg: {
+      type?: string;
+      collectionId?: string;
+      itemId?: string;
+      holder?: unknown;
+      version?: number;
+      name?: string;
+      by?: { id: string; name: string };
+      reason?: string;
+      viewers?: Viewer[];
+      run?: TeamRun;
+    },
   ) {
     const w = this.watch;
     if (!w || gen !== this.generation) return;
@@ -235,6 +259,14 @@ export class LiveSync {
       if (msg.holder === null) this.handlers.onLockReleased(w.root, msg.itemId);
       return;
     }
+    if (msg.type === 'presence.changed') {
+      this.setViewers(msg.viewers ?? []);
+      return;
+    }
+    if (msg.type === 'run.added') {
+      if (msg.run) this.emit({ root: w.root, kind: 'run', run: msg.run });
+      return;
+    }
     if (msg.type === 'collection.deleted') {
       this.emit({ root: w.root, kind: 'deleted', by: msg.by?.name });
       return;
@@ -245,6 +277,30 @@ export class LiveSync {
     const link = await readSyncLink(w.root);
     if (gen !== this.generation || (link && link.version >= msg.version)) return;
     this.handlers.onRemoteChange(w.root, msg.by?.name);
+  }
+
+  // ----- presence (M12) -----
+
+  /** Others viewing the followed collection (your own other windows left out). */
+  private setViewers(viewers: Viewer[]): void {
+    const w = this.watch;
+    if (!w) return;
+    this.emit({ root: w.root, kind: 'presence', viewers: viewers.filter((v) => v.userId !== w.me).map((v) => ({ name: v.name, itemId: v.itemId })) });
+  }
+
+  private sendView(): void {
+    const w = this.watch;
+    const s = this.socket;
+    if (!w || !s || s.readyState !== WebSocket.OPEN) return;
+    const v = this.viewing?.root === w.root ? this.viewing : undefined;
+    s.send(JSON.stringify({ type: 'view', workspaceId: w.workspaceId, collectionId: v ? w.collectionId : null, itemId: v?.itemId ?? null }));
+  }
+
+  /** The window shows this request (itemId) of the collection at root, or no request (null). */
+  view(root: string, itemId: string | null): void {
+    if (this.viewing?.root === root && this.viewing.itemId === itemId) return;
+    this.viewing = { root, itemId };
+    if (this.watch?.root === root) this.sendView();
   }
 
   // ----- edit locks (M11b step 9) -----

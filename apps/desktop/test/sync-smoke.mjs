@@ -545,9 +545,55 @@ try {
       await ui('[aria-label="Changes not shared yet"]').waitFor({ state: 'detached', timeout: 10_000 });
       await ui2('.tree-row.request', { hasText: 'Get user (outside edit)' }).waitFor({ timeout: 10_000 });
     });
+
+    // ---------- M12: presence and team runs, between the two apps ----------
+    await check('presence: each app shows who views which request', async () => {
+      await ui('.tree-row.request', { hasText: 'Login (two apps)' }).click();
+      // The lead's sidebar: Ada's initial on that request, and in the collection header.
+      const leadRow = ui2('.tree-row.request', { hasText: 'Login (two apps)' });
+      await leadRow.locator('.faces[aria-label="Ada Lovelace is viewing this request"]').waitFor({ timeout: 10_000 });
+      await ui2('.sidebar-header .faces[aria-label="Ada Lovelace is in this collection"]').waitFor();
+      // The lead opens it too: Ada's editor says so.
+      await leadRow.click();
+      await ui('.also-here', { hasText: 'Also here: Lead' }).waitFor({ timeout: 10_000 });
+      // Ada moves on: the lead's row clears.
+      await ui('.tree-row.request', { hasText: 'Create user (lead)' }).click();
+      await leadRow.locator('.faces').waitFor({ state: 'detached', timeout: 10_000 });
+      await ui2('.tree-row.request', { hasText: 'Create user (lead)' }).locator('.faces', { hasText: 'A' }).waitFor({ timeout: 10_000 });
+    });
+
+    await check('team runs: a run in Ada’s app appears under Team runs in the lead’s', async () => {
+      await ui('.view-switch button', { hasText: 'Runner' }).click();
+      const shareBox = ui('.runner label.check', { hasText: 'Share results with QA team' }).locator('input');
+      assert.equal(await shareBox.isChecked(), true, 'on by default for a shared collection');
+      await ui2('.view-switch button', { hasText: 'Runner' }).click();
+      await ui2('.team-runs').waitFor();
+      // No demo API runs here, so the requests fail: a failing run is shared like any other.
+      await ui('.runner button.primary', { hasText: 'Run' }).click();
+      await ui('.run-summary').waitFor({ timeout: 30_000 });
+      await ui('.runner p.muted', { hasText: 'Results shared with QA team' }).waitFor({ timeout: 10_000 });
+      const row = ui2('.team-runs li', { hasText: 'Ada Lovelace' }).first();
+      await row.waitFor({ timeout: 10_000 });
+      await row.locator('.run-row').click();
+      await row.locator('.team-run-failure').first().waitFor();
+      // What was stored: no bodies or headers.
+      const [remote] = await lead.listCollections(ws.id);
+      const [stored] = await lead.listRuns(ws.id, remote.id);
+      const full = await lead.getRun(ws.id, remote.id, stored.id);
+      assert.equal(full.by.name, 'Ada Lovelace');
+      assert.ok(full.run.results.length > 0);
+      assert.ok(full.run.results.every((r) => !('headers' in r) && !('body' in r)));
+      await ui('.view-switch button', { hasText: 'Request' }).click();
+      await ui2('.view-switch button', { hasText: 'Request' }).click();
+    });
   } finally {
     await Promise.race([app2.close().catch(() => undefined), new Promise((r) => setTimeout(r, 5000))]);
   }
+
+  await check('presence: closing the lead’s app clears his initials', async () => {
+    await ui('.tree-row .faces').waitFor({ state: 'detached', timeout: 10_000 });
+    await ui('.sidebar-header .faces').waitFor({ state: 'detached' });
+  });
 
   await check('a deleted collection is announced; the files stay', async () => {
     const [remote] = await lead.listCollections(ws.id);
@@ -660,6 +706,36 @@ try {
     } finally {
       await Promise.race([app3.close().catch(() => undefined), new Promise((r) => setTimeout(r, 5000))]);
     }
+  });
+
+
+  // ---------- M12: stop sharing ----------
+  await check('Stop sharing: the folder becomes a plain collection again, with the same ids', async () => {
+    // Ada opens the Demo API copy she shared in step 25 from the Shared list (it is remembered there).
+    await ui('.shared-panel button[aria-label="Open shared Demo API"]').first().click();
+    await ui('.collection-name', { hasText: 'Demo API' }).waitFor();
+    await ui('.share-btn.shared').waitFor();
+    const before = (await lead.getItems(checkoutId, JSON.parse(await readFile(path.join(shareCopy, '.apitest', 'sync.json'), 'utf8')).collectionId)).items
+      .filter((i) => i.kind === 'request')
+      .map((i) => i.id)
+      .sort();
+    await ui('.share-btn').click();
+    await shareDialog().locator('button.link-btn', { hasText: 'Stop sharing…' }).click();
+    // Keep it in the workspace for the others; only this folder stops syncing.
+    await shareDialog().locator('[aria-label="Stop sharing"] button.danger', { hasText: 'Stop sharing' }).click();
+    await shareDialog().locator('text=Put this collection in a team workspace').waitFor();
+    await shareDialog().locator('.modal-footer button', { hasText: 'Done' }).click();
+    assert.equal(existsSync(path.join(shareCopy, '.apitest', 'sync.json')), false);
+    await ui('.share-btn:not(.shared)').waitFor();
+    // Still in the workspace for everyone else, and no longer marked as open here.
+    const remote = (await page.evaluate(() => window.api.listShared())).flatMap((w) => w.collections).find((c) => c.name === 'Demo API' && c.localRoot === undefined);
+    assert.ok(remote, 'the shared copy stays in the workspace');
+    // The same request ids in the folder as on the server.
+    const local = await page.evaluate((r) => window.api.loadCollection(r), shareCopy);
+    const ids = [];
+    const walk = (items) => items.forEach((i) => (i.kind === 'folder' ? walk(i.items) : ids.push(i.request.id)));
+    walk(local.items);
+    assert.deepEqual(ids.sort(), before);
   });
 
   console.log('\nSync smoke test passed.');

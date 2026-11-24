@@ -35,6 +35,7 @@ import {
   secretValues,
   slugify,
   toCurl,
+  toSharedRun,
   toJsonReport,
   toJUnit,
   writeImportedCollection,
@@ -430,6 +431,19 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     return root;
   });
 
+  // ----- M12: presence, team runs, stop sharing -----
+  handle(IPC.presenceView, async (_e, root: string, itemId: string | null) => {
+    live.view(checkRoot(root), typeof itemId === 'string' ? itemId : null);
+  });
+  handle(IPC.runsList, (_e, root: string) => ws.listTeamRuns(checkRoot(root)));
+  handle(IPC.runsGet, (_e, root: string, runId: string) => ws.getTeamRun(checkRoot(root), String(runId)));
+  handle(IPC.workspaceUnlink, async (_e, root: string, remove: boolean) => {
+    const r = checkRoot(root);
+    await eng.exclusive(r, () => ws.unlinkCollection(r, remove === true));
+    // No longer linked: stop following (presence, locks and live changes end).
+    if (watchedRoot === r) void live.follow(r, { restart: true });
+  });
+
   // ----- M11c: Share, the Shared list -----
   handle(IPC.sharedList, async () => {
     const list = await ws.listShared();
@@ -739,7 +753,18 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
       .then(async (summary) => {
         await vars.save().catch(() => undefined);
         await saveCookieJar(r, env?.id).catch(() => undefined);
-        send({ runId, type: 'done', summary, stopped: ctrl.signal.aborted });
+        const stopped = ctrl.signal.aborted;
+        send({ runId, type: 'done', summary, stopped });
+        // Team runs (M12): the masked summary, without bodies or headers, goes to the workspace.
+        if (args.share) {
+          try {
+            const run = toSharedRun(maskDeep(summary, secrets), { source: 'app', folder: args.folder || undefined, stopped });
+            const res = await ws.shareRun(r, run);
+            if (res) send({ runId, type: 'shared', workspaceName: res.workspaceName });
+          } catch (err) {
+            send({ runId, type: 'shared', error: (err as Error).message });
+          }
+        }
       })
       .catch((err: Error) => send({ runId, type: 'error', message: err.message }))
       .finally(() => runs.delete(runId));

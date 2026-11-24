@@ -34,6 +34,8 @@ export function ShareDialog({ account, open, onClose, onSignIn, onManage, onStat
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [conflict, setConflict] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [removeToo, setRemoveToo] = useState(false);
 
   const signedIn = !!account?.user;
 
@@ -117,6 +119,21 @@ export function ShareDialog({ account, open, onClose, onSignIn, onManage, onStat
     if (done) notify(`“${open.name}” moved to ${done.name}. Invite people below.`);
   };
 
+  /** Stop sharing (M12): unlink this folder; optionally delete it from the workspace for everyone. */
+  const stopSharing = async () => {
+    const where = status?.workspaceName ?? 'the workspace';
+    const done = await run('stop', async () => {
+      await api.unlinkCollection(open.root, removeToo);
+      const st = await api.syncStatus(open.root);
+      onStatus(st);
+      setStopping(false);
+      setRemoveToo(false);
+      await load();
+      return true;
+    });
+    if (done) notify(removeToo ? `“${open.name}” was removed from ${where}. This folder is a normal collection again.` : `“${open.name}” is no longer shared from this folder. It stays in ${where}.`);
+  };
+
   const linked = !!status?.linked;
   const current = workspaces?.find((w) => w.id === status?.workspaceId);
   const inPersonal = linked && !!current?.personal;
@@ -124,6 +141,35 @@ export function ShareDialog({ account, open, onClose, onSignIn, onManage, onStat
   const personal = workspaces?.find((w) => w.personal);
   const isOwner = detail?.workspace.role === 'owner';
   const owners = detail?.members.filter((m) => m.role === 'owner').map((m) => m.name || m.email) ?? [];
+  const canRemove = current?.role === 'owner' || current?.role === 'editor';
+
+  const stopBox = linked && (
+    <div className="share-stop">
+      {stopping ? (
+        <div className="ws-conflict" role="group" aria-label="Stop sharing">
+          <p>
+            This folder becomes a normal collection again: the same files and ids, so git, the runner and the CLI keep working. Changes stop syncing with {status?.workspaceName}.
+          </p>
+          {canRemove && (
+            <label className="check">
+              <input type="checkbox" checked={removeToo} onChange={(e) => setRemoveToo(e.target.checked)} /> Also delete it from {status?.workspaceName}
+              {inPersonal ? '' : ' for everyone'}
+            </label>
+          )}
+          <button className="danger" onClick={() => void stopSharing()} disabled={!!busy}>
+            {busy === 'stop' ? 'Stopping…' : 'Stop sharing'}
+          </button>
+          <button onClick={() => setStopping(false)} disabled={!!busy}>
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button className="link-btn danger-text" onClick={() => setStopping(true)}>
+          Stop sharing…
+        </button>
+      )}
+    </div>
+  );
 
   const picker = (
     <div className="share-target">
@@ -205,6 +251,7 @@ export function ShareDialog({ account, open, onClose, onSignIn, onManage, onStat
                 <button onClick={() => setConflict(null)}>Cancel</button>
               </div>
             )}
+            {stopBox}
           </>
         ) : (
           <>
@@ -242,6 +289,7 @@ export function ShareDialog({ account, open, onClose, onSignIn, onManage, onStat
               ) : (
                 <p className="muted">Only owners of {detail.workspace.name} can invite people{owners.length ? `: ask ${owners.join(' or ')}` : ''}.</p>
               ))}
+            {stopBox}
           </>
         )}
       </div>

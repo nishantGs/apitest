@@ -117,6 +117,10 @@ export function App() {
   const [syncPending, setSyncPending] = useState<Extract<SyncEvent, { kind: 'state' }> | null>(null);
   /** Edit locks in the open shared collection: request id → holder (M11b). */
   const [locks, setLocks] = useState<Record<string, { name: string; mine: boolean }>>({});
+  /** Who else has the open shared collection open, and which request (M12 presence). */
+  const [viewers, setViewers] = useState<{ name: string; itemId: string | null }[]>([]);
+  /** Goes up when someone shares a run of the open collection: the runner's Team runs reload (M12). */
+  const [teamRunsKey, setTeamRunsKey] = useState(0);
   /** Requests we asked to lock (held, or refused: then retried once the holder lets go). */
   const lockAsked = useRef(new Map<string, 'held' | 'denied'>());
   const [snippetFor, setSnippetFor] = useState<SnippetState | null>(null);
@@ -157,6 +161,7 @@ export function App() {
     setSyncNews(null);
     setSyncPending(null);
     setLocks({});
+    setViewers([]);
     lockAsked.current.clear();
     if (!openRoot) return;
     let live = true;
@@ -389,6 +394,14 @@ export function App() {
           setLocks(e.locks);
           return;
         }
+        if (e.kind === 'presence') {
+          setViewers(e.viewers);
+          return;
+        }
+        if (e.kind === 'run') {
+          setTeamRunsKey((k) => k + 1);
+          return;
+        }
         if (e.kind === 'applied') {
           // Auto-sync wrote a teammate's changes into the folder; the file watcher reloads the tree.
           notify(`${e.by ? `${e.by}'s changes` : 'Changes from the workspace'} arrived: ${e.files} file${e.files === 1 ? '' : 's'} updated`);
@@ -428,6 +441,21 @@ export function App() {
   }, [tabs, sync?.linked, collection?.root, locks, notify]);
 
   /** Requests someone else is editing: id → their name. */
+  // Presence (M12): tell the server which request this window shows (none while on a page, the runner or history).
+  const viewingId = view === 'request' && activeReq?.requestId ? activeReq.requestId : null;
+  useEffect(() => {
+    if (openRoot) void api.setViewing(openRoot, viewingId).catch(() => undefined);
+  }, [openRoot, viewingId, sync?.linked]);
+  /** Request id → names of the others viewing it. */
+  const viewedBy = useMemo(() => {
+    const out: Record<string, string[]> = {};
+    for (const v of viewers) {
+      if (!v.itemId) continue;
+      const names = (out[v.itemId] ??= []);
+      if (!names.includes(v.name)) names.push(v.name);
+    }
+    return out;
+  }, [viewers]);
   const lockedByOthers = useMemo(() => Object.fromEntries(Object.entries(locks).filter(([, l]) => !l.mine).map(([id, l]) => [id, l.name])), [locks]);
 
   // An upload or reload that got this folder to (or past) the announced version makes the notice stale.
@@ -1088,6 +1116,8 @@ export function App() {
           onAction={onAction}
           onOpenPage={(p) => openPage(p)}
           lockedBy={lockedByOthers}
+          viewedBy={viewedBy}
+          here={[...new Set(viewers.map((v) => v.name))]}
           onShare={() => setModal('share')}
           sharedIn={sync?.linked ? sync.workspaceName : undefined}
           footer={sharedPanel('sidebar')}
@@ -1127,6 +1157,7 @@ export function App() {
                   path={activeReq.path}
                   dirty={isDirty(activeReq)}
                   lockedBy={activeReq.requestId ? lockedByOthers[activeReq.requestId] : undefined}
+                  alsoHere={activeReq.requestId ? viewedBy[activeReq.requestId] : undefined}
                   sending={activeReq.sending}
                   onChange={(draft) => updateTab(activeReq.key, (t) => ({ ...t, draft }))}
                   onSend={() => void send(activeReq.key)}
@@ -1166,7 +1197,14 @@ export function App() {
             )}
           </div>
           <div className={`pane ${view === 'runner' ? '' : 'hidden'}`}>
-            <RunnerPanel key={collection.root} collection={collection} environment={envId} folderRequest={runFolder} />
+            <RunnerPanel
+              key={collection.root}
+              collection={collection}
+              environment={envId}
+              folderRequest={runFolder}
+              sharedIn={sync?.linked ? sync.workspaceName : undefined}
+              teamRunsKey={teamRunsKey}
+            />
           </div>
           <div className={`pane ${view === 'history' ? '' : 'hidden'}`}>
             <HistoryPanel refreshKey={historyKey} onOpen={(id) => void openHistory(id)} onResend={(id) => void openHistory(id, true)} />

@@ -27,6 +27,10 @@ interface Props {
   onOpenPage: (folderPath: string) => void;
   /** Requests someone else is editing (shared collection): request id → their name. */
   lockedBy?: Record<string, string>;
+  /** Request id → the others viewing it (M12 presence). */
+  viewedBy?: Record<string, string[]>;
+  /** Everyone else who has the collection open (M12). */
+  here?: string[];
   /** Opens the Share dialog for the collection (M11c). */
   onShare: () => void;
   /** Shared in a workspace: its name (shown on the Share button). */
@@ -50,7 +54,7 @@ function canDrop(path: string, isFolder: boolean, target: string): boolean {
   return true;
 }
 
-export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onAction, onOpenPage, lockedBy, onShare, sharedIn, footer }: Props) {
+export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onAction, onOpenPage, lockedBy, viewedBy, here, onShare, sharedIn, footer }: Props) {
   const storeKey = `collapsed:${collection.root}`;
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(JSON.parse(storageGet(storeKey) ?? '[]')));
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -179,6 +183,7 @@ export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onActi
                 🔒 {lockedBy[r.id]}
               </span>
             )}
+            {r.id && viewedBy?.[r.id] && <Faces names={viewedBy[r.id]} verb="viewing this request" />}
             {dirtyPaths.has(it.path) && <span className="dirty-dot" title="Unsaved changes" />}
             {it.examples?.length ? (
               <button
@@ -263,6 +268,7 @@ export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onActi
           {collection.name}
           {dirtyPaths.has('') && <span className="dirty-dot" title="Unsaved changes" />}
         </button>
+        {here && here.length > 0 && <Faces names={here} verb="in this collection" />}
         <button className={`share-btn ${sharedIn ? 'shared' : ''}`} onClick={onShare} title={sharedIn ? `Shared in ${sharedIn}: invite people` : 'Share this collection with your team'}>
           {sharedIn ? '☁ Share' : 'Share'}
         </button>
@@ -308,5 +314,21 @@ export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onActi
         </div>
       )}
     </aside>
+  );
+}
+
+/** Initials of people (M12 presence), with their names on hover. */
+export function Faces({ names, verb }: { names: string[]; verb: string }) {
+  const shown = names.slice(0, 3);
+  const label = `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} ${verb}`;
+  return (
+    <span className="faces" title={label} aria-label={label}>
+      {shown.map((n) => (
+        <span key={n} className="face">
+          {n.trim().slice(0, 1).toUpperCase()}
+        </span>
+      ))}
+      {names.length > shown.length && <span className="face more">+{names.length - shown.length}</span>}
+    </span>
   );
 }

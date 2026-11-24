@@ -197,6 +197,37 @@ try {
   await shot('edit-lock');
   sock.close();
 
+  // 12b. Presence (M12): Sam has "Login" open in his app
+  const login = items.find((i) => i.kind === 'request' && i.name === 'Login');
+  const samView = new WebSocket(`${base.replace('http', 'ws')}/api/ws`, { headers: { authorization: `Bearer ${sam.token}` } });
+  await new Promise((r) => samView.on('open', r));
+  samView.send(JSON.stringify({ type: 'subscribe', workspaceId: ws.id }));
+  samView.send(JSON.stringify({ type: 'view', workspaceId: ws.id, collectionId: col.id, itemId: login.id }));
+  await ui('.tree-row.request', { hasText: 'Login' }).locator('.faces').waitFor({ timeout: 10_000 });
+  await ui('.tree-row.request', { hasText: 'Login' }).click();
+  await ui('.also-here', { hasText: 'Sam Rivera' }).waitFor({ timeout: 10_000 });
+  await shot('presence');
+
+  // 12c. Team runs (M12): Ada runs the collection here; Sam shared a failing run earlier
+  await ui('.view-switch button', { hasText: 'Runner' }).click();
+  await ui('.runner button.primary', { hasText: 'Run' }).click();
+  await ui('.runner p.muted', { hasText: 'Results shared with QA team' }).waitFor({ timeout: 30_000 });
+  const [adaRun] = await ada.listRuns(ws.id, col.id);
+  const full = (await ada.getRun(ws.id, col.id, adaRun.id)).run;
+  const failing = structuredClone(full);
+  failing.passed = false;
+  failing.environment = 'staging';
+  failing.startedAt = new Date(Date.now() - 3600_000).toISOString();
+  failing.totals = { ...failing.totals, failedRequests: 1, failedAssertions: 1 };
+  const bad = failing.results.find((r) => r.name.startsWith('List users'));
+  Object.assign(bad, { passed: false, status: 500, failures: ['status: expected 200, got 500'] });
+  await sam.addRun(ws.id, col.id, failing);
+  await ui('.team-runs li', { hasText: 'Sam Rivera' }).first().locator('.run-row').click();
+  await ui('.team-run-failure').first().waitFor({ timeout: 10_000 });
+  await shot('team-runs');
+  await ui('.view-switch button', { hasText: 'Request' }).click();
+  samView.close();
+
   // 13. The same request screen in the dark theme (README header)
   await theme('dark');
   await ui('.collection-name', { hasText: 'Demo API' }).waitFor();

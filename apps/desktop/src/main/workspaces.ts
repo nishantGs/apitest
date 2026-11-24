@@ -12,11 +12,14 @@ import {
   loadCollection,
   sharedFiles,
   readSyncLink,
+  removeSyncLink,
   slugify,
   writeItemsToFolder,
   writeSyncLink,
   type SyncClient,
   type SyncLink,
+  type SharedRun,
+  type TeamRun,
 } from '@apitest/core';
 import type { InviteOutcome, PullResult, SharedWorkspace, SyncStatus, UploadResult, WorkspaceDetail, WorkspaceInfo, WorkspaceRoleName } from '../shared/ipc.js';
 import { accountClient } from './account.js';
@@ -327,4 +330,72 @@ export async function moveCollection(root: string, toWorkspaceId: string): Promi
     await c.deleteCollection(link.workspaceId, link.collectionId).catch(() => undefined);
     return { linked: true, server, workspaceId: toWorkspaceId, workspaceName: workspace.name, role: workspace.role, version: summary.version, remoteVersion: summary.version, syncedAt };
   });
+}
+
+// ---------- M12: team runs and stop sharing ----------
+
+/** The linked workspace collection of a folder, and a client signed in to its server. */
+async function linked(root: string) {
+  const link = await readSyncLink(root);
+  if (!link) throw new Error('This collection is not shared in a workspace.');
+  const account = await accountClient();
+  if (account.server !== link.server) throw new Error(`This collection is shared on ${link.server}; you are signed in to ${account.server}.`);
+  return { link, client: account.client };
+}
+
+export async function listTeamRuns(root: string): Promise<TeamRun[]> {
+  const { link, client } = await linked(root);
+  try {
+    return await client.listRuns(link.workspaceId, link.collectionId, 30);
+  } catch (err) {
+    throw friendly(err);
+  }
+}
+
+export async function getTeamRun(root: string, runId: string): Promise<TeamRun> {
+  const { link, client } = await linked(root);
+  try {
+    return await client.getRun(link.workspaceId, link.collectionId, runId);
+  } catch (err) {
+    throw friendly(err);
+  }
+}
+
+/** Shares a finished run (already masked) with the folder's workspace. Undefined when the folder isn't shared. */
+export async function shareRun(root: string, run: SharedRun): Promise<{ workspaceName?: string } | undefined> {
+  const link = await readSyncLink(root);
+  if (!link) return undefined;
+  const { client } = await linked(root);
+  try {
+    await client.addRun(link.workspaceId, link.collectionId, run);
+  } catch (err) {
+    throw friendly(err);
+  }
+  return { workspaceName: link.workspaceName };
+}
+
+/**
+ * Stop sharing (M12): the folder becomes a plain collection again (its link
+ * goes; the files and their ids stay). With `remove`, the collection is also
+ * deleted from the workspace (editors and owners), for everyone.
+ */
+export async function unlinkCollection(root: string, remove: boolean): Promise<void> {
+  const link = await readSyncLink(root);
+  if (!link) return;
+  if (remove) {
+    const { client } = await linked(root);
+    try {
+      await client.deleteCollection(link.workspaceId, link.collectionId);
+    } catch (err) {
+      // Already gone is fine; anything else (a viewer) stops here, before unlinking.
+      if (!(err instanceof SyncError && err.status === 404)) throw friendly(err);
+    }
+  }
+  await removeSyncLink(root);
+  const s = await getSettings();
+  const key = sharedKey(link.server, link.workspaceId, link.collectionId);
+  if (s.sharedFolders?.[key]) {
+    const { [key]: _gone, ...rest } = s.sharedFolders;
+    await updateSettings({ sharedFolders: rest });
+  }
 }

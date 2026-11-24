@@ -2542,3 +2542,65 @@ input.invalid {
   width: min(684px, 90vw);
   margin-top: 12px;
 }
+
+/* ---------- M12: presence, team runs, stop sharing ---------- */
+
+.faces {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.face {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: -4px;
+  border-radius: 50%;
+  border: 1.5px solid var(--bg-2);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+.face:first-child {
+  margin-left: 0;
+}
+.face.more {
+  background: var(--bg-active);
+  color: var(--muted);
+}
+.also-here {
+  flex-shrink: 0;
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--bg-active);
+  color: var(--accent);
+}
+.team-runs {
+  margin-top: 20px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.team-runs h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+.team-run-failure {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.team-run-failure:last-child {
+  border-bottom: none;
+}
+.team-run-failure .status-pill {
+  margin-left: 6px;
+}
+.share-stop {
+  margin-top: 6px;
+}

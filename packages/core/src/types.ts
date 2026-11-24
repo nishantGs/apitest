@@ -366,6 +366,53 @@ export interface RunSummary {
   passed: boolean;
 }
 
+/**
+ * A run as shared with a workspace (M12 team runs): what the runner shows,
+ * without bodies or headers. Built from already-masked results by
+ * `toSharedRun`, so no secret leaves the machine.
+ */
+export interface SharedRunResult {
+  name: string;
+  path?: string;
+  method: HttpMethod;
+  /** The URL as sent, masked. */
+  url: string;
+  status?: number;
+  timeMs?: number;
+  passed: boolean;
+  error?: string;
+  /** Messages of the failed assertions. */
+  failures: string[];
+  iteration?: number;
+  attempts?: number;
+}
+
+export interface SharedRun {
+  collection: string;
+  environment?: string;
+  /** Folder path when only a folder ran. */
+  folder?: string;
+  startedAt: string;
+  durationMs: number;
+  iterations?: number;
+  dataFile?: string;
+  totals: RunSummary['totals'];
+  passed: boolean;
+  /** The run was stopped before the end. */
+  stopped?: boolean;
+  /** Where it ran. */
+  source: 'app' | 'cli';
+  results: SharedRunResult[];
+}
+
+/** A stored team run, as listed (results only in the detail). */
+export interface TeamRun {
+  id: string;
+  by: { id: string; name: string };
+  createdAt: string;
+  run: SharedRun;
+}
+
 /** Built-in {{$...}} variables, for the docs and the app's autocomplete. */
 export const DYNAMIC_VARIABLES: { name: string; description: string }[] = [
   { name: '$uuid', description: 'A random UUID (also $guid)' },
