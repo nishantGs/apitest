@@ -127,4 +127,13 @@ create table oidc_polls (
 );
 alter table oidc_states add column poll_hash text
 `,
+  // Postman-style sharing: every account has a personal workspace ("My Workspace", only its owner),
+  // and an account whose email is proven (verified by the sign-in provider, or an invitation sent to it
+  // was used) is added to workspaces straight away instead of getting a link.
+  `
+alter table workspaces add column personal_of uuid references users(id) on delete cascade;
+create unique index workspaces_personal on workspaces (personal_of);
+alter table users add column email_verified boolean not null default false;
+update users set email_verified = true where exists (select 1 from invitations i where i.accepted_by = users.id and lower(i.email) = lower(users.email))
+`,
 ];

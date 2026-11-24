@@ -110,6 +110,11 @@ export function AccountDialog({ onClose, onChange }: { onClose: () => void; onCh
               />
             </label>
             <div className="row-actions">
+              {info.defaultServer && info.defaultServer !== server.trim() && (
+                <button type="button" onClick={() => setServer(info.defaultServer!)} title={info.defaultServer}>
+                  Use the built-in server
+                </button>
+              )}
               {info.server && (
                 <button type="button" onClick={() => (setEditingServer(false), setServer(info.server!))}>
                   Cancel
@@ -123,7 +128,7 @@ export function AccountDialog({ onClose, onChange }: { onClose: () => void; onCh
           </form>
         ) : (
           <div className="account-server-line">
-            <span className="muted">Server</span>
+            <span className="muted">{info.defaultServer && info.server === info.defaultServer ? 'Your team’s server' : 'Server'}</span>
             <span className="mono grow" title={info.server}>
               {info.server}
             </span>

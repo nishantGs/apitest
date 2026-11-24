@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import type { Collection, CollectionItem } from '@apitest/core';
 import { METHOD_CLASS, parentPath, storageGet, storageSet } from '../lib/util';
 
@@ -27,6 +27,12 @@ interface Props {
   onOpenPage: (folderPath: string) => void;
   /** Requests someone else is editing (shared collection): request id → their name. */
   lockedBy?: Record<string, string>;
+  /** Opens the Share dialog for the collection (M11c). */
+  onShare: () => void;
+  /** Shared in a workspace: its name (shown on the Share button). */
+  sharedIn?: string;
+  /** Below the tree: the Shared list (M11c). */
+  footer?: ReactNode;
 }
 
 interface Menu {
@@ -44,7 +50,7 @@ function canDrop(path: string, isFolder: boolean, target: string): boolean {
   return true;
 }
 
-export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onAction, onOpenPage, lockedBy }: Props) {
+export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onAction, onOpenPage, lockedBy, onShare, sharedIn, footer }: Props) {
   const storeKey = `collapsed:${collection.root}`;
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(JSON.parse(storageGet(storeKey) ?? '[]')));
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -218,6 +224,7 @@ export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onActi
       return [
         ['New request', () => onAction({ type: 'newRequest', folder: '' })],
         ['New folder', () => onAction({ type: 'newFolder', parent: '' })],
+        ['Share…', onShare],
         ['Run collection', () => onAction({ type: 'run', folder: '' })],
         ['Export collection…', () => onAction({ type: 'export', folder: '' })],
         ['Collection variables, auth and scripts…', () => onAction({ type: 'settings', folder: '' })],
@@ -256,6 +263,9 @@ export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onActi
           {collection.name}
           {dirtyPaths.has('') && <span className="dirty-dot" title="Unsaved changes" />}
         </button>
+        <button className={`share-btn ${sharedIn ? 'shared' : ''}`} onClick={onShare} title={sharedIn ? `Shared in ${sharedIn}: invite people` : 'Share this collection with your team'}>
+          {sharedIn ? '☁ Share' : 'Share'}
+        </button>
         <button className="icon-btn" title="New request (Ctrl+N)" onClick={() => onAction({ type: 'newRequest', folder: '' })}>
           +
         </button>
@@ -281,6 +291,7 @@ export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onActi
           Drop here to move to the collection root
         </div>
       )}
+      {footer}
       {menu && (
         <div className="context-menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
           {menuItems(menu.item).map(([label, fn]) => (

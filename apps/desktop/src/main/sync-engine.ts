@@ -123,6 +123,32 @@ export class SyncEngine {
     return f.running;
   }
 
+  /**
+   * Runs `fn` for a folder while no pass runs (e.g. moving it to another
+   * workspace, which rewrites its link). Passes asked for meanwhile run after.
+   */
+  async exclusive<T>(root: string, fn: () => Promise<T>): Promise<T> {
+    const f = this.folder(root);
+    while (f.running) await f.running.catch(() => undefined);
+    let result!: T;
+    let failure: unknown;
+    f.running = (async () => {
+      try {
+        result = await fn();
+      } catch (err) {
+        failure = err;
+      } finally {
+        f.running = undefined;
+      }
+      const next = f.rerun;
+      f.rerun = undefined;
+      if (next) void this.run(root, next.reason, next.by);
+    })();
+    await f.running;
+    if (failure) throw failure;
+    return result;
+  }
+
   private setState(root: string, s: EngineState): void {
     const f = this.folder(root);
     const before = JSON.stringify(f.state);

@@ -2401,3 +2401,144 @@ input.invalid {
   max-width: 90px;
   flex-shrink: 1;
 }
+
+/* ---------- M11c: Share and the Shared list ---------- */
+
+.share-btn {
+  flex-shrink: 0;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+.share-btn.shared {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.share {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.share p {
+  margin: 0;
+}
+.share-target {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.share-where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.share-where .link-btn {
+  margin-left: auto;
+}
+.share-h {
+  margin: 8px 0 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.invite-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.invite-box .ws-invite-link {
+  margin-top: 4px;
+}
+
+.shared-panel.sidebar {
+  border-top: 1px solid var(--border);
+  padding: 4px 0 8px;
+}
+.shared-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px 6px 12px;
+  border: none;
+  background: none;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.shared-header .shared-refresh {
+  margin-left: auto;
+  text-transform: none;
+}
+.shared-panel.welcome h3 {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: 0 0 6px;
+}
+.shared-body {
+  padding: 0 8px 0 12px;
+}
+.shared-panel.welcome .shared-body {
+  padding: 0;
+}
+.shared-body > p {
+  margin: 4px 0;
+}
+.shared-ws {
+  margin: 4px 0 6px;
+}
+.shared-ws-name {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shared-ws ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.shared-empty {
+  padding: 2px 0 2px 20px;
+}
+.shared-col {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 6px 3px 20px;
+  border: none;
+  background: none;
+  border-radius: var(--radius);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.shared-col .grow {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shared-col:hover {
+  background: var(--bg-hover);
+}
+.shared-col.selected {
+  background: var(--bg-active);
+  font-weight: 600;
+}
+.shared-join {
+  margin-top: 4px;
+}
+.welcome-shared {
+  width: min(684px, 90vw);
+  margin-top: 12px;
+}

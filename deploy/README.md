@@ -4,7 +4,7 @@ The sync server gives a team **shared workspaces**. A workspace holds collection
 
 The server is `apps/server` (Node, Fastify, PostgreSQL, WebSocket). This folder runs it with Docker Compose, next to PostgreSQL and Caddy (automatic HTTPS).
 
-> Status (M11 done): the desktop app signs in (email/password, "Sign in with Google" and other providers), creates and joins workspaces, invites people, and keeps shared collections in sync by itself: each save goes up as that one item, teammates' saves arrive within a second or two, and a request someone is editing is locked for everyone else (with their name). Changes made offline are sent later.
+> Status (M11c done): sharing works like Postman. People only sign in (the installer can carry your server address), every account has **My Workspace**, the **Share** button puts a collection in a team workspace, invitations go out **by email**, and shared collections are listed in the app's sidebar. Before that (M11): the desktop app signs in (email/password, "Sign in with Google" and other providers), creates and joins workspaces, invites people, and keeps shared collections in sync by itself: each save goes up as that one item, teammates' saves arrive within a second or two, and a request someone is editing is locked for everyone else (with their name). Changes made offline are sent later.
 
 ## Run it with Docker Compose
 
@@ -22,6 +22,37 @@ Open `https://<your domain>/api/health`. It should answer `{"ok":true,...}`.
 **The first account** made on a new server becomes possible without an invitation. Create it right away; that person creates the first workspace and invites the others. With `APITEST_SIGNUP=invite` (the default), everyone after that needs an invitation. `open` lets anyone who can reach the server sign up.
 
 **Sign-in with Google, Microsoft or another OpenID Connect provider** is optional. Fill in the client id and secret in `.env`. Register `https://<your domain>/api/auth/oidc/<google|microsoft|id>/callback` as the redirect URI with the provider. A provider-verified email joins an existing account with that email; otherwise the same signup rules apply as for passwords.
+
+## Invitation emails (optional)
+
+Set `APITEST_SMTP_URL` and `APITEST_MAIL_FROM`, and the server emails every invitation (and tells people when they were added to a workspace). Without them, an owner copies the invitation link from the app and sends it themselves. A failed email never fails the invitation: the owner sees why, and gets the link.
+
+```bash
+APITEST_SMTP_URL=smtp://apitest%40example.com:app-password@smtp.office365.com:587   # STARTTLS
+APITEST_SMTP_URL=smtps://user:password@smtp.example.com:465                          # TLS
+APITEST_MAIL_FROM=apitest <apitest@example.com>
+```
+
+Encode special characters in the user name and password (`@` is `%40`). Any SMTP service works: your own mail server, Microsoft 365, Google Workspace (with an app password), SendGrid, Mailgun and others.
+
+Check the settings by sending yourself a test email (it uses the same variables and exits):
+
+```bash
+docker compose exec server node apps/server/dist/index.js --test-mail you@example.com   # Docker
+node apps/server/dist/index.js --test-mail you@example.com                              # without Docker
+```
+
+**Who needs the link.** A person whose email is *proven* is added at once, without a link. That means they signed in with Google or Microsoft (the provider says the address is verified), or they used an invitation sent to that address before. Their pending invitations are accepted when they sign in. Someone who only has a password account that nobody checked still needs the link, so nobody can take an invitation by signing up with someone else's address.
+
+## Build the app with your server built in
+
+So people only see **Sign in** (no server address to type), build the installer with your address:
+
+```powershell
+$env:MAIN_VITE_APITEST_SERVER = 'https://apitest.example.com'; npm run desktop:dist
+```
+
+Or put `MAIN_VITE_APITEST_SERVER=https://apitest.example.com` in `apps/desktop/.env.production.local` (not committed). `APITEST_SERVER` set on a machine overrides it at run time. People can still switch to another server in the Account dialog.
 
 ## Without Docker
 
@@ -49,6 +80,8 @@ Put it behind HTTPS (Caddy, nginx, IIS) before people use it over a network. Tok
 | `APITEST_OIDC_RETURN_URLS` | | Extra URL prefixes an OIDC sign-in may return to (comma separated). Loopback and the public URL always may. |
 | `APITEST_MAX_UPLOAD_MB` | `50` | Largest collection upload. |
 | `APITEST_SESSION_DAYS` | `30` | How long a sign-in lasts. |
+| `APITEST_SMTP_URL` | | `smtp://` or `smtps://user:pass@host:port`: send invitation emails. |
+| `APITEST_MAIL_FROM` | `apitest <no-reply@<public host>>` | Sender of those emails. |
 | `PORT`, `HOST`, `LOG_LEVEL` | `3000`, `0.0.0.0`, `info` | |
 
 ## Backups and upgrades
@@ -69,16 +102,16 @@ JSON over HTTPS. Sign in, then send `Authorization: Bearer <token>`.
 | `POST /api/auth/register` `{email, password, name?, inviteToken?}` | → `{user, token}` |
 | `POST /api/auth/login` `{email, password}` | → `{user, token}`. 10 tries per 10 minutes per address. |
 | `POST /api/auth/logout` | Ends this session. |
-| `GET /api/auth/providers` | Password, signup mode, OIDC providers. |
+| `GET /api/auth/providers` | Password, signup mode, OIDC providers, `email` (invitations are emailed). |
 | `GET /api/auth/oidc/<id>/start?returnTo=<url>` | Sign in with a provider. Returns to `<url>?code=…` (or `?error=…`). |
 | `POST /api/auth/oidc/exchange` `{code}` | → `{user, token}` |
 | `POST /api/auth/oidc/<id>/app-start` | For apps: → `{url, pollToken, expiresAt}`. Open `url` in the browser; the browser ends on `/signed-in`. Nothing listens on the user's machine. |
 | `POST /api/auth/oidc/poll` `{pollToken}` | → `{status: "pending"}` until the browser is done, then `{status: "done", user, token}` once. 403 `sign_in_failed` with the reason, 410 when expired (10 minutes). |
-| `GET /api/me` | You and your workspaces. |
-| `POST /api/workspaces` `{name}`, `GET /api/workspaces` | Create (you are its owner) / list yours. |
-| `GET` / `PATCH` / `DELETE /api/workspaces/<id>` | Details with members and collections / rename / delete (owners). |
+| `GET /api/me` | You and your workspaces (My Workspace first; made on first use). |
+| `POST /api/workspaces` `{name}`, `GET /api/workspaces` | Create (you are its owner) / list yours. `personal: true` marks My Workspace. Listing also accepts your pending email invitations when your email is proven. |
+| `GET` / `PATCH` / `DELETE /api/workspaces/<id>` | Details with members and collections / rename / delete (owners; not My Workspace). |
 | `PATCH` / `DELETE /api/workspaces/<id>/members/<userId>` | Change a role / remove (owners; anyone may leave). A workspace always keeps one owner. |
-| `POST /api/workspaces/<id>/invitations` `{email, role}` | → `{invitation, token, url}` (owners). The link is valid for 7 days, for that email only. |
+| `POST /api/workspaces/<id>/invitations` `{email, role}` | Owners. A proven account is added at once: → `{added: true, member, emailed}`. Otherwise → `{added: false, invitation, token, url, emailed, emailError?}`; the link is valid for 7 days, for that email only. 409 `personal_workspace` for My Workspace. |
 | `GET /api/invitations/<token>`, `POST /api/invitations/<token>/accept` | Look at / accept an invitation. |
 | `GET /api/workspaces/<id>/collections` | Collections in the workspace. |
 | `PUT /api/workspaces/<id>/collections/<collectionId>` `{items}` | Upload a whole collection (editors and owners). Unchanged items keep their version. |

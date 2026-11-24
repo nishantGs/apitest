@@ -100,6 +100,9 @@ export const IPC = {
   syncEvent: 'sync:event',
   lockAcquire: 'lock:acquire',
   lockRelease: 'lock:release',
+  workspaceMove: 'workspace:move',
+  sharedList: 'shared:list',
+  sharedOpen: 'shared:open',
 } as const;
 
 export type WorkspaceRoleName = 'owner' | 'editor' | 'viewer';
@@ -110,6 +113,38 @@ export interface WorkspaceInfo {
   /** Your role in it. */
   role: WorkspaceRoleName;
   createdAt: string;
+  /** "My Workspace": only you, never shared (M11c). */
+  personal?: boolean;
+}
+
+/** What inviting someone did (M11c). */
+export interface InviteOutcome {
+  email: string;
+  /** They have an account with a proven email: a member now, no link needed. */
+  added: boolean;
+  /** The server emailed them (the invitation, or a notice that they were added). */
+  emailed: boolean;
+  /** Why the email could not be sent. */
+  emailError?: string;
+  /** The invitation link, to send by hand when it wasn't emailed. */
+  url?: string;
+}
+
+/** A collection in the Shared list (M11c). */
+export interface SharedCollection {
+  id: string;
+  name: string;
+  updatedAt: string;
+  updatedBy?: string;
+  /** The folder it was opened into on this computer, if any (still there and still linked). */
+  localRoot?: string;
+}
+
+/** Your workspaces and their collections, for the Shared list (M11c). */
+export interface SharedWorkspace extends WorkspaceInfo {
+  collections: SharedCollection[];
+  /** Number of members. */
+  members: number;
 }
 
 export interface WorkspaceDetail {
@@ -166,6 +201,8 @@ export interface ServerSignInOptions {
   signup: 'invite' | 'open';
   /** Google, Microsoft, company SSO… */
   oidc: { id: string; name: string }[];
+  /** The server emails invitations (M11c). */
+  email?: boolean;
 }
 
 export interface AccountUser {
@@ -177,6 +214,8 @@ export interface AccountUser {
 /** The sync-server account as the UI sees it. The session token stays in the main process. */
 export interface AccountInfo {
   server?: string;
+  /** The company server built into this app (M11c), if any. */
+  defaultServer?: string;
   user?: AccountUser;
   options?: ServerSignInOptions;
   /** A browser sign-in is waiting for the person to finish it. */
@@ -344,6 +383,8 @@ export interface Settings {
   /** Global variables: this machine only, apply to every collection, lowest priority. */
   globals?: Variable[];
   network?: AppNetworkSettings;
+  /** Where shared collections were opened on this computer: "<server> <workspace id> <collection id>" → folder (M11c). */
+  sharedFolders?: Record<string, string>;
 }
 
 /** The OAuth 2.0 token cached for an auth setup (never the token itself). */
@@ -503,8 +544,8 @@ export interface DesktopApi {
   createWorkspace(name: string): Promise<WorkspaceInfo>;
   /** Accepts an invitation link for the signed-in account. */
   joinWorkspace(link: string): Promise<WorkspaceInfo>;
-  /** Owners: invites an email address; returns the link to send them. */
-  inviteToWorkspace(workspaceId: string, email: string, role: WorkspaceRoleName): Promise<{ url: string; email: string }>;
+  /** Owners: invites an email address. Proven accounts are added at once; others get an invitation (emailed when the server can). */
+  inviteToWorkspace(workspaceId: string, email: string, role: WorkspaceRoleName): Promise<InviteOutcome>;
   withdrawInvitation(workspaceId: string, invitationId: string): Promise<void>;
   setMemberRole(workspaceId: string, userId: string, role: WorkspaceRoleName): Promise<void>;
   /** Removes a member (owners), or leaves (your own id). */
@@ -521,4 +562,10 @@ export interface DesktopApi {
   /** Takes the edit lock on a request of the open shared collection. Not ok: someone else is editing it. */
   acquireLock(root: string, itemId: string): Promise<{ ok: true } | { ok: false; holder: string }>;
   releaseLock(root: string, itemId: string): Promise<void>;
+  /** Moves the open collection from its workspace (e.g. My Workspace) to another one; same ids, the folder is relinked (M11c). */
+  moveToWorkspace(root: string, workspaceId: string): Promise<SyncStatus>;
+  /** Your workspaces with their collections, and where each was opened on this computer (M11c). */
+  listShared(): Promise<SharedWorkspace[]>;
+  /** Opens a shared collection: its folder here, or downloads it into Documents/apitest/<workspace>/ the first time. Returns the root. */
+  openShared(workspaceId: string, collectionId: string): Promise<string>;
 }

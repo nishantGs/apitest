@@ -321,5 +321,6 @@ describe.skipIf(!existsSync(cli))('CLI (needs npm run build)', () => {
     const r = await run(['run', root, '--data', badData]);
     expect(r.code).toBe(2);
     expect(r.out).toContain('bad.csv: CSV row 2 has 3 fields');
-  });
+    // Five CLI processes one after another: over 5 s when the whole suite runs in parallel.
+  }, 30_000);
 });

@@ -20,6 +20,8 @@ export interface WorkspaceSummary {
   name: string;
   role: WorkspaceRole;
   createdAt: string;
+  /** The account's own "My Workspace": only its owner, never shared. */
+  personal?: boolean;
 }
 
 export interface WorkspaceMember {
@@ -50,7 +52,19 @@ export interface SignInOptions {
   password: boolean;
   signup: 'invite' | 'open';
   oidc: { id: string; name: string }[];
+  /** The server emails invitations (else the owner sends the link). */
+  email?: boolean;
 }
+
+/**
+ * What inviting someone did. `added`: they have an account with a proven email
+ * and are a member now. Otherwise an invitation was made (`url`/`token` to send
+ * by hand when it wasn't emailed).
+ */
+export type InviteResult = { emailed: boolean; emailError?: string } & (
+  | { added: true; member: WorkspaceMember }
+  | { added: false; invitation: Invitation; token: string; url: string }
+);
 
 export interface RemoteCollectionSummary {
   id: string;
@@ -208,8 +222,13 @@ export class SyncClient {
     return this.call('GET', `/workspaces/${enc(id)}`);
   }
 
-  /** Invites an email address. The token is shown once: send it (or the link) to the person. */
-  invite(workspaceId: string, email: string, role: WorkspaceRole = 'editor'): Promise<{ invitation: Invitation; token: string; url: string }> {
+  /** Owners: deletes the workspace with its collections (not "My Workspace"). */
+  deleteWorkspace(id: string): Promise<void> {
+    return this.call('DELETE', `/workspaces/${enc(id)}`);
+  }
+
+  /** Invites an email address: adds a known account at once, else makes an invitation (emailed when the server can). */
+  invite(workspaceId: string, email: string, role: WorkspaceRole = 'editor'): Promise<InviteResult> {
     return this.call('POST', `/workspaces/${enc(workspaceId)}/invitations`, { email, role });
   }
 

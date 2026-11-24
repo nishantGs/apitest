@@ -35,7 +35,7 @@ beforeAll(async () => {
   workspaceId = (await lead.createWorkspace('W')).id;
   const inv = await lead.invite(workspaceId, 'ada@example.com', 'editor');
   ada = new SyncClient(s.baseUrl);
-  await ada.register({ email: 'ada@example.com', password: 'ada password', name: 'Ada', inviteToken: inv.token });
+  await ada.register({ email: 'ada@example.com', password: 'ada password', name: 'Ada', inviteToken: inv.added ? '' : inv.token });
   const col = await new FileStore().open(demoDir);
   collectionId = col.id;
   await lead.uploadCollection(workspaceId, col);

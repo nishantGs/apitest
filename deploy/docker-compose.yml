@@ -40,6 +40,8 @@ services:
       APITEST_MICROSOFT_TENANT: ${APITEST_MICROSOFT_TENANT:-organizations}
       APITEST_OIDC_PROVIDERS: ${APITEST_OIDC_PROVIDERS:-}
       APITEST_MAX_UPLOAD_MB: ${APITEST_MAX_UPLOAD_MB:-50}
+      APITEST_SMTP_URL: ${APITEST_SMTP_URL:-}
+      APITEST_MAIL_FROM: ${APITEST_MAIL_FROM:-}
     # Not published: only Caddy talks to it.
     expose:
       - "3000"

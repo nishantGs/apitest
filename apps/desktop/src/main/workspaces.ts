@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import {
   SyncError,
@@ -17,8 +18,9 @@ import {
   type SyncClient,
   type SyncLink,
 } from '@apitest/core';
-import type { PullResult, SyncStatus, UploadResult, WorkspaceDetail, WorkspaceInfo, WorkspaceRoleName } from '../shared/ipc.js';
+import type { InviteOutcome, PullResult, SharedWorkspace, SyncStatus, UploadResult, WorkspaceDetail, WorkspaceInfo, WorkspaceRoleName } from '../shared/ipc.js';
 import { accountClient } from './account.js';
+import { getSettings, updateSettings } from './store.js';
 
 /*
  * Workspaces on the sync server (M11a), for the main process:
@@ -69,11 +71,14 @@ export function getWorkspace(id: string): Promise<WorkspaceDetail> {
   });
 }
 
-export function invite(workspaceId: string, email: string, role: WorkspaceRoleName): Promise<{ url: string; email: string }> {
+/** Invites someone: a proven account is added at once, else an invitation is made (emailed when the server can). */
+export function invite(workspaceId: string, email: string, role: WorkspaceRoleName): Promise<InviteOutcome> {
   if (!ROLES.includes(role)) throw new Error('Pick a role: owner, editor or viewer');
   return withClient(async (c) => {
-    const { url, invitation } = await c.invite(workspaceId, String(email ?? '').trim(), role);
-    return { url, email: invitation.email };
+    const res = await c.invite(workspaceId, String(email ?? '').trim(), role);
+    return res.added
+      ? { email: res.member.email, added: true, emailed: res.emailed, emailError: res.emailError }
+      : { email: res.invitation.email, added: false, emailed: res.emailed, emailError: res.emailError, url: res.url };
   });
 }
 
@@ -225,5 +230,101 @@ export async function pullCollection(root: string, opts: { force?: boolean; remo
         syncedAt,
       },
     };
+  });
+}
+
+// ---------- M11c: the Shared list, one-click open, moving between workspaces ----------
+
+const sharedKey = (server: string, workspaceId: string, collectionId: string) => `${server} ${workspaceId} ${collectionId}`;
+
+/** Remembers where a linked folder lives, so the Shared list opens it instead of downloading again. */
+export async function rememberShared(root: string): Promise<void> {
+  const link = await readSyncLink(root).catch(() => undefined);
+  if (!link) return;
+  const s = await getSettings();
+  const key = sharedKey(link.server, link.workspaceId, link.collectionId);
+  if (s.sharedFolders?.[key] === root) return;
+  await updateSettings({ sharedFolders: { ...s.sharedFolders, [key]: root } });
+}
+
+/** The folder a shared collection was opened into here, if it is still there and still linked to it. */
+async function localRootFor(server: string, workspaceId: string, collectionId: string): Promise<string | undefined> {
+  const root = (await getSettings()).sharedFolders?.[sharedKey(server, workspaceId, collectionId)];
+  if (!root || !existsSync(path.join(root, 'collection.yaml'))) return undefined;
+  const link = await readSyncLink(root).catch(() => undefined);
+  return link && link.server === server && link.workspaceId === workspaceId && link.collectionId === collectionId ? root : undefined;
+}
+
+/** Your workspaces (My Workspace first) with their collections, and where each one is on this computer. */
+export function listShared(): Promise<SharedWorkspace[]> {
+  return withClient(async (c, server) => {
+    const list = await c.listWorkspaces();
+    return Promise.all(
+      list.map(async (w) => {
+        const d = await c.getWorkspace(w.id);
+        const collections = await Promise.all(
+          d.collections.map(async (col) => ({
+            id: col.id,
+            name: col.name,
+            updatedAt: col.updatedAt,
+            ...(col.updatedBy ? { updatedBy: col.updatedBy } : {}),
+            localRoot: await localRootFor(server, w.id, col.id),
+          })),
+        );
+        return { ...w, members: d.members.length, collections };
+      }),
+    );
+  });
+}
+
+/**
+ * Opens a shared collection with one click: the folder it was opened into
+ * before, or (the first time) a new folder in <documents>/apitest/<workspace>/.
+ */
+export async function openShared(workspaceId: string, collectionId: string, documentsDir: string): Promise<string> {
+  const { server } = await accountClient();
+  const known = await localRootFor(server, workspaceId, collectionId);
+  if (known) return known;
+  const { workspace } = await withClient((c) => c.getWorkspace(workspaceId));
+  const parent = path.join(documentsDir, 'apitest', slugify(workspace.name) || 'workspace');
+  await mkdir(parent, { recursive: true });
+  const root = await openCollection(workspaceId, collectionId, parent);
+  await rememberShared(root);
+  return root;
+}
+
+/**
+ * Moves a linked collection to another workspace (out of My Workspace into a
+ * team one): uploads the saved files there with the same ids, relinks the
+ * folder, then removes it from the old workspace. Run it while no sync pass
+ * is running (SyncEngine.exclusive).
+ */
+export async function moveCollection(root: string, toWorkspaceId: string): Promise<SyncStatus> {
+  const link = await readSyncLink(root);
+  if (!link) throw new Error('This collection is not shared yet. Use Share to put it in a workspace.');
+  return withClient(async (c, server) => {
+    if (link.server !== server) throw new Error(`This collection is shared on ${link.server}; you are signed in to ${server}.`);
+    if (link.workspaceId === toWorkspaceId) throw new Error(`It is in ${link.workspaceName ?? 'that workspace'} already.`);
+    const { workspace, collections } = await c.getWorkspace(toWorkspaceId);
+    if (workspace.role === 'viewer') throw new Error(`You are a viewer in ${workspace.name}: viewers can't add collections.`);
+    if (collections.some((x) => x.id === link.collectionId)) throw new Error(`${workspace.name} has this collection already. Open it from the Shared list.`);
+    const collection = await loadCollection(root);
+    const items = await collectionToItems(collection);
+    const summary = await c.putItems(toWorkspaceId, collection.id, items);
+    const syncedAt = new Date().toISOString();
+    await writeSyncLink(root, {
+      server,
+      workspaceId: toWorkspaceId,
+      workspaceName: workspace.name,
+      collectionId: collection.id,
+      version: summary.version,
+      syncedAt,
+      files: hashFiles(itemsToBundle(items).files),
+      items: itemHashes(items),
+    });
+    await rememberShared(root);
+    // The old copy goes; if that isn't allowed (a viewer there), it simply stays.
+    await c.deleteCollection(link.workspaceId, link.collectionId).catch(() => undefined);
+    return { linked: true, server, workspaceId: toWorkspaceId, workspaceName: workspace.name, role: workspace.role, version: summary.version, remoteVersion: summary.version, syncedAt };
   });
 }

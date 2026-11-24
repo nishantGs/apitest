@@ -321,8 +321,11 @@ Tested with the Petstore examples (Swagger 2 and OpenAPI 3), the GitHub REST API
 
 `apps/server` is the server for shared workspaces. It provides:
 - **accounts:** email and password, optionally Google, Microsoft or any OpenID Connect provider
-- **workspaces** with owners, editors and viewers, and **invitations**
+- **workspaces** with owners, editors and viewers, plus a personal **My Workspace** for every account
+- **invitations**, sent by email when SMTP is set up. People whose email is proven (Google/Microsoft sign-in) are added at once
 - **collections stored item by item**, with live change events and **edit locks** over WebSocket
+
+In the app, sharing works like Postman: **Share** on a collection, type a colleague's email, and it shows up under **Shared** in their sidebar. Build the installer with `MAIN_VITE_APITEST_SERVER` set to your server's address, and people only have to sign in.
 
 Each team runs its own (`deploy/docker-compose.yml`: server, PostgreSQL and Caddy for HTTPS). **Secrets and local values never leave your machine.** See [deploy/README.md](deploy/README.md) for setup and the API.
 

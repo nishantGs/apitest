@@ -164,11 +164,11 @@ There are two ways to share a collection.
 
 **With git.** Keep the collection folder in a repository. Everything shared (requests, environments, examples) is committed; `.apitest/` (secrets, local values, tokens) ignores itself. Teammates clone it and open the folder.
 
-**With a workspace on your team's apitest server.** The collections stay in sync by themselves, with accounts, roles and edit locks. Someone in your team runs the server: see [deploy/README.md](../deploy/README.md). You need its address.
+**With a workspace on your team's apitest server**, like sharing in Postman. The collections stay in sync by themselves, with accounts, roles and edit locks. Someone in your team runs the server: see [deploy/README.md](../deploy/README.md).
 
 ### Sign in
 
-**Sign in** (top right) → enter the server address → **Connect**. Then **Sign in with Google** (or another provider your server offers), or use email and password:
+**Sign in** (top right). If your company built the app with its server address, you just sign in. Otherwise enter the server address and click **Connect** first. Then **Sign in with Google** (or another provider your server offers), or use email and password:
 
 ![Sign in](images/account-sign-in.png)
 
@@ -176,13 +176,25 @@ There are two ways to share a collection.
 
 ### Share a collection and invite people
 
-**Workspaces** (top right):
+With your collection open, click **Share** next to its name in the sidebar (or **Share…** in the collection's **⋯** menu):
+
+![Share: pick a team workspace](images/share-choose.png)
+
+1. Pick a team workspace, or **+ New team workspace…** and give it a name. **Share** puts the collection there. Everyone in a workspace sees all of its collections.
+2. Under **Invite people**, enter a teammate's email, choose **Can edit** or **Can view**, then **Invite**.
+
+![Share: invite people](images/share.png)
+
+What happens next depends on your teammate:
+
+- **They already use apitest with Google or Microsoft** (or used an invitation before): they're added right away. The collection appears under **Shared** in their sidebar.
+- **Otherwise** they get an invitation. If your server sends email, it's emailed to them. If not, **Copy link** and send it yourself.
+
+**Keep in My Workspace** keeps a collection on the server only for you, for example to have it on your other computers. Every account has **My Workspace**, and nobody else can be invited into it. To share a collection from there later, open **Share**, pick a team workspace and click **Move and share**.
+
+**Workspaces** (top right) is where owners manage a workspace: members, roles, open invitations, and creating or joining workspaces.
 
 ![Workspaces](images/workspaces.png)
-
-1. **+ New workspace** creates one for your team. You're its **owner**.
-2. With your collection open, **Upload "<name>" here** shares it. The button at the top then shows **☁ <workspace>**.
-3. Under **Invite people**, enter a teammate's email and pick a role, then **Invite**. **Copy** the link and send it to them yourself; the server doesn't send email.
 
 | Role | Can |
 | --- | --- |
@@ -190,7 +202,7 @@ There are two ways to share a collection.
 | **Editor** | also change collections |
 | **Owner** | also invite people, change roles and remove members |
 
-**Your teammate** signs in with the invited email (Google works too), opens **Workspaces → Join with an invitation**, pastes the link, then clicks **Open…** next to the collection and picks a folder for their copy.
+**Your teammate** signs in with the invited email (Google works too). If they got a link, they click **Paste an invitation link** under **Shared** in the sidebar (or on the welcome screen). Then they click the collection under **Shared** to open it. The first time, it's downloaded into `Documents\apitest\<workspace>\`; after that, the same click opens that folder.
 
 ### Everyday work: it syncs by itself
 

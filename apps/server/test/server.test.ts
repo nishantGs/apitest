@@ -63,7 +63,10 @@ describe('M10: workspace, invitation, collection upload and download', () => {
     expect(preview).toMatchObject({ workspace: { id: workspaceId, name: 'Team API' }, email: 'bob@example.com', role: 'editor', invitedBy: 'Olivia Owner' });
     const bob = s.client();
     await bob.register({ email: 'bob@example.com', password: 'bobs password', name: 'Bob', inviteToken: inv.token });
-    expect((await bob.listWorkspaces()).map((w) => [w.name, w.role])).toEqual([['Team API', 'editor']]);
+    expect((await bob.listWorkspaces()).map((w) => [w.name, w.role])).toEqual([
+      ['My Workspace', 'owner'],
+      ['Team API', 'editor'],
+    ]);
     expect((await owner.getWorkspace(workspaceId)).members.map((m) => [m.email, m.role])).toEqual([
       ['owner@example.com', 'owner'],
       ['bob@example.com', 'editor'],

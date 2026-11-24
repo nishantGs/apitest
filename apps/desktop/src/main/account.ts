@@ -28,6 +28,23 @@ interface StoredAccount {
 
 const file = () => path.join(app.getPath('userData'), 'account.json');
 
+/**
+ * The company's server, built into this app (M11c): MAIN_VITE_APITEST_SERVER
+ * when the installer is built (electron-vite puts it in import.meta.env), or
+ * APITEST_SERVER at run time. With it, people only see "Sign in"; the
+ * Account dialog can still switch to another server.
+ */
+export function defaultServer(): string | undefined {
+  const built = (import.meta as { env?: Record<string, string | undefined> }).env?.MAIN_VITE_APITEST_SERVER;
+  const raw = process.env.APITEST_SERVER || built;
+  if (!raw?.trim()) return undefined;
+  try {
+    return normalizeServer(raw);
+  } catch {
+    return undefined;
+  }
+}
+
 let cached: StoredAccount | undefined;
 let signIn: AbortController | undefined;
 /** Sign-in options per server, so the dialog doesn't refetch them each time. */
@@ -39,6 +56,11 @@ async function load(): Promise<StoredAccount> {
     cached = existsSync(file()) ? (JSON.parse(await readFile(file(), 'utf8')) as StoredAccount) : {};
   } catch {
     cached = {};
+  }
+  // No server chosen yet: the built-in one.
+  if (!cached.server) {
+    const d = defaultServer();
+    if (d) cached = { ...cached, server: d };
   }
   return cached;
 }
@@ -108,8 +130,9 @@ const message = (err: unknown) =>
 /** What the Account dialog shows. Checks the session with the server; offline keeps the last known user. */
 export async function getAccount(): Promise<AccountInfo> {
   const a = await load();
-  if (!a.server) return { signingIn: !!signIn };
-  const info: AccountInfo = { server: a.server, signingIn: !!signIn };
+  const builtIn = defaultServer();
+  if (!a.server) return { signingIn: !!signIn, defaultServer: builtIn };
+  const info: AccountInfo = { server: a.server, defaultServer: builtIn, signingIn: !!signIn };
   try {
     info.options = await options(a.server);
   } catch (err) {
@@ -150,12 +173,12 @@ export async function setServer(input: string): Promise<AccountInfo> {
     await signOutQuietly(a);
     await save({ server });
   }
-  return { server, options: opts, signingIn: !!signIn };
+  return { server, defaultServer: defaultServer(), options: opts, signingIn: !!signIn };
 }
 
 async function finish(server: string, client: SyncClient, user: SyncUser): Promise<AccountInfo> {
   await save({ server, user, ...seal(client.token!) });
-  return { server, user, options: optionsCache.get(server), signingIn: false };
+  return { server, defaultServer: defaultServer(), user, options: optionsCache.get(server), signingIn: false };
 }
 
 async function serverOrThrow(): Promise<string> {

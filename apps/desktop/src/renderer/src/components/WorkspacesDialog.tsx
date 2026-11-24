@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { AccountInfo, SyncStatus, WorkspaceDetail, WorkspaceInfo, WorkspaceRoleName } from '@shared/ipc';
 import { Modal } from './Modal';
+import { InviteBox } from './InviteBox';
 import { api, errorMessage } from '../lib/util';
 
 interface OpenCollection {
@@ -48,9 +49,6 @@ export function WorkspacesDialog({ account, open, onClose, onSignIn, onOpenRoot,
   const [newName, setNewName] = useState('');
   const [joinLink, setJoinLink] = useState('');
   const [form, setForm] = useState<'new' | 'join' | null>(null);
-  const [inviteEmail, setInviteEmail] = useState('');
-  const [inviteRole, setInviteRole] = useState<WorkspaceRoleName>('editor');
-  const [inviteLink, setInviteLink] = useState<{ url: string; email: string } | null>(null);
   const [conflict, setConflict] = useState<string | null>(null);
 
   const signedIn = !!account?.user;
@@ -91,7 +89,6 @@ export function WorkspacesDialog({ account, open, onClose, onSignIn, onOpenRoot,
 
   useEffect(() => {
     setDetail(null);
-    setInviteLink(null);
     setConflict(null);
     if (selected) void run('detail', () => loadDetail(selected));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -129,17 +126,6 @@ export function WorkspacesDialog({ account, open, onClose, onSignIn, onOpenRoot,
       setForm(null);
       await loadList(w.id);
       notify(`You joined "${w.name}" as ${ROLE_LABEL[w.role].toLowerCase()}`);
-    }
-  };
-
-  const sendInvite = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!detail) return;
-    const res = await run('invite', () => api.inviteToWorkspace(detail.workspace.id, inviteEmail, inviteRole));
-    if (res) {
-      setInviteLink(res);
-      setInviteEmail('');
-      await loadDetail(detail.workspace.id);
     }
   };
 
@@ -205,7 +191,7 @@ export function WorkspacesDialog({ account, open, onClose, onSignIn, onOpenRoot,
           {list?.map((w) => (
             <button key={w.id} className={`ws-item ${selected === w.id ? 'active' : ''}`} onClick={() => setSelected(w.id)}>
               <span className="grow">{w.name}</span>
-              <span className="role-chip">{ROLE_LABEL[w.role]}</span>
+              <span className="role-chip">{w.personal ? 'Only you' : ROLE_LABEL[w.role]}</span>
             </button>
           ))}
           <div className="ws-list-actions">
@@ -248,6 +234,7 @@ export function WorkspacesDialog({ account, open, onClose, onSignIn, onOpenRoot,
               <h3 className="ws-title">
                 {ws.name} <span className="role-chip">{ROLE_LABEL[ws.role]}</span>
               </h3>
+              {ws.personal && <p className="muted small">Only you can see this workspace. It keeps your collections on the server and on your other computers. To work with others, use Share on a collection.</p>}
 
               <h4>Collections</h4>
               {detail.collections.length === 0 && <p className="muted">No collections here yet.{canEdit && open && !linkedElsewhere ? ' Upload the open one below.' : ''}</p>}
@@ -303,8 +290,8 @@ export function WorkspacesDialog({ account, open, onClose, onSignIn, onOpenRoot,
                 </div>
               )}
 
-              <h4>Members</h4>
-              <ul className="ws-members">
+              {!ws.personal && <h4>Members</h4>}
+              <ul className="ws-members" hidden={ws.personal}>
                 {detail.members.map((m) => (
                   <li key={m.userId}>
                     <div className="avatar small" aria-hidden>
@@ -335,41 +322,10 @@ export function WorkspacesDialog({ account, open, onClose, onSignIn, onOpenRoot,
                 ))}
               </ul>
 
-              {isOwner && (
+              {isOwner && !ws.personal && (
                 <>
                   <h4>Invite people</h4>
-                  <form className="ws-invite" onSubmit={sendInvite}>
-                    <input type="email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="name@company.com" aria-label="Email to invite" spellCheck={false} />
-                    <select value={inviteRole} onChange={(e) => setInviteRole(e.target.value as WorkspaceRoleName)} aria-label="Role for the invitation">
-                      {ROLES.map((r) => (
-                        <option key={r} value={r}>
-                          {ROLE_LABEL[r]}
-                        </option>
-                      ))}
-                    </select>
-                    <button className="primary" type="submit" disabled={!inviteEmail.trim() || !!busy}>
-                      Invite
-                    </button>
-                  </form>
-                  {inviteLink && (
-                    <div className="ws-invite-link">
-                      <p>
-                        Send this link to <b>{inviteLink.email}</b> (it works once, for 7 days). They sign in with that email, Google included, then open Workspaces → Join
-                        with an invitation.
-                      </p>
-                      <div className="ws-copy">
-                        <input readOnly value={inviteLink.url} aria-label="Invitation link to send" className="mono" onFocus={(e) => e.target.select()} />
-                        <button
-                          onClick={async () => {
-                            await api.copyText(inviteLink.url);
-                            notify('Invitation link copied');
-                          }}
-                        >
-                          Copy
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                  <InviteBox workspaceId={ws.id} workspaceName={ws.name} notify={notify} onInvited={() => void loadDetail(ws.id).catch(() => undefined)} />
                   {detail.invitations.length > 0 && (
                     <ul className="ws-invitations">
                       {detail.invitations.map((i) => (

@@ -61,7 +61,7 @@ await ada.register({ email: 'ada@example.com', password: 'ada password', name: '
 const ws = await ada.createWorkspace('QA team');
 const samInvite = await ada.invite(ws.id, 'sam@example.com', 'editor');
 const sam = new SyncClient(base);
-await sam.register({ email: 'sam@example.com', password: 'sam password', name: 'Sam Rivera', inviteToken: samInvite.token });
+await sam.register({ email: 'sam@example.com', password: 'sam password', name: 'Sam Rivera', inviteToken: samInvite.added ? '' : samInvite.token });
 
 // ----- the app -----
 const app = await electron.launch({ args: [appDir], cwd: appDir, env: { ...process.env, APITEST_USER_DATA: userData, ELECTRON_RENDERER_URL: '' } });
@@ -155,14 +155,22 @@ try {
   await ui('.account-user .account-name', { hasText: 'Ada Lovelace' }).waitFor();
   await ui('.modal-footer button', { hasText: 'Close' }).click();
 
-  // 10. Workspaces: share the collection, invite someone
-  await ui('button.workspaces-btn').click();
-  await ui('.ws-item.active', { hasText: 'QA team' }).waitFor();
-  await ui('.ws-upload button.primary').click();
-  await ui('.ws-collections li', { hasText: 'Demo API' }).waitFor();
+  // 10. Share (M11c): put the collection in the team workspace, invite someone by email
+  await ui('.share-btn').click();
+  await ui('select[aria-label="Team workspace"]').selectOption({ label: 'QA team' });
+  await shot('share-choose');
+  await ui('[role=dialog] button.primary', { hasText: 'Share' }).click();
+  await ui('.share-where', { hasText: 'Shared in QA team' }).waitFor();
   await ui('input[aria-label="Email to invite"]').fill('grace@example.com');
   await ui('.ws-invite button', { hasText: 'Invite' }).click();
   await ui('input[aria-label="Invitation link to send"]').waitFor();
+  await shot('share');
+  await closeModal();
+  // The Shared list in the sidebar, and the Workspaces dialog for members and roles.
+  await ui('.shared-panel .shared-col.selected', { hasText: 'Demo API' }).waitFor();
+  await ui('button.workspaces-btn').click();
+  await ui('.ws-item.active', { hasText: 'QA team' }).waitFor();
+  await ui('.ws-collections li', { hasText: 'Demo API' }).waitFor();
   await shot('workspaces');
   await closeModal();
 

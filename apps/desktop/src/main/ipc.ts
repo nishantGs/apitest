@@ -402,6 +402,7 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     const res = await ws.uploadCollection(r, wid, { force: force === true });
     // A first upload links the folder: start following its workspace.
     if (res.ok && watchedRoot === r) void live.follow(r, { restart: true });
+    if (res.ok) await ws.rememberShared(r).catch(() => undefined);
     return res;
   });
   handle(IPC.syncStatus, (_e, root: string) => ws.syncStatus(checkRoot(root)));
@@ -424,7 +425,26 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
     if (res.canceled || !res.filePaths[0]) return null;
     // Always a new folder inside the chosen one, never an existing collection.
-    return allowRoot(await ws.openCollection(wid, cid, res.filePaths[0]));
+    const root = allowRoot(await ws.openCollection(wid, cid, res.filePaths[0]));
+    await ws.rememberShared(root).catch(() => undefined);
+    return root;
+  });
+
+  // ----- M11c: Share, the Shared list -----
+  handle(IPC.sharedList, async () => {
+    const list = await ws.listShared();
+    // Folders shared collections were opened into may be opened from the list.
+    for (const w of list) for (const c of w.collections) if (c.localRoot) allowRoot(c.localRoot);
+    return list;
+  });
+  handle(IPC.sharedOpen, async (_e, wid: string, cid: string) => allowRoot(await ws.openShared(String(wid), String(cid), app.getPath('documents'))));
+  handle(IPC.workspaceMove, async (_e, root: string, wid: string) => {
+    const r = checkRoot(root);
+    // Send what is pending to the old workspace first, then move while no pass runs.
+    await eng.schedule(r, 'remote').catch(() => undefined);
+    const status = await eng.exclusive(r, () => ws.moveCollection(r, String(wid)));
+    if (watchedRoot === r) void live.follow(r, { restart: true });
+    return status;
   });
 
   handle(IPC.settingsGet, async () => {
@@ -490,6 +510,8 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     void live.follow(r);
     // Sends what changed here since the last pass (offline edits, a git pull); a no-op when nothing did.
     void engine?.schedule(r, 'local');
+    // A linked folder: the Shared list opens this one rather than downloading again.
+    void ws.rememberShared(r).catch(() => undefined);
     const recent = (await getSettings()).recentCollections ?? [];
     await updateSettings({ lastCollection: r, recentCollections: [r, ...recent.filter((x) => x !== r)].slice(0, 8) });
     return col;

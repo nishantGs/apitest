@@ -20,6 +20,8 @@ import { CookiesDialog } from './components/CookiesDialog';
 import { SettingsDialog } from './components/SettingsDialog';
 import { AccountDialog } from './components/AccountDialog';
 import { WorkspacesDialog } from './components/WorkspacesDialog';
+import { ShareDialog } from './components/ShareDialog';
+import { SharedPanel } from './components/SharedPanel';
 import { SyncBanner } from './components/SyncBanner';
 import { GettingStarted } from './components/GettingStarted';
 import { FolderPage } from './components/FolderPage';
@@ -102,7 +104,9 @@ export function App() {
     setOnboarding(onboardingRef.current);
     void api.updateOnboarding({ dismissed: true }).catch(() => undefined);
   };
-  const [modal, setModal] = useState<'env' | 'curl' | 'quick' | 'cookies' | 'settings' | 'account' | 'workspaces' | null>(null);
+  const [modal, setModal] = useState<'env' | 'curl' | 'quick' | 'cookies' | 'settings' | 'account' | 'workspaces' | 'share' | null>(null);
+  /** Goes up when something was shared, moved or joined: the Shared list loads again (M11c). */
+  const [sharedKey, setSharedKey] = useState(0);
   /** The sync-server account (who is signed in where); the token stays in the main process. */
   const [account, setAccount] = useState<AccountInfo | null>(null);
   /** Whether the open collection is shared in a workspace (.apitest/sync.json + the server). */
@@ -878,7 +882,38 @@ export function App() {
       onClose={() => setModal(null)}
       onSignIn={() => setModal('account')}
       onOpenRoot={(root) => void openRecent(root)}
-      onStatus={setSync}
+      onStatus={(st) => {
+        setSync(st);
+        setSharedKey((k) => k + 1);
+      }}
+      notify={notify}
+    />
+  );
+  const shareDialog = modal === 'share' && collection && (
+    <ShareDialog
+      account={account}
+      open={{ root: collection.root, id: collection.id, name: collection.name, dirty: anyDirty }}
+      onClose={() => {
+        setModal(null);
+        setSharedKey((k) => k + 1);
+      }}
+      onSignIn={() => setModal('account')}
+      onManage={() => setModal('workspaces')}
+      onStatus={(st) => {
+        setSync(st);
+        setSharedKey((k) => k + 1);
+      }}
+      notify={notify}
+    />
+  );
+  const sharedPanel = (variant: 'sidebar' | 'welcome') => (
+    <SharedPanel
+      variant={variant}
+      account={account}
+      openRoot={collection?.root}
+      refreshKey={sharedKey}
+      onOpen={(root) => void openRecent(root)}
+      onSignIn={() => setModal('account')}
       notify={notify}
     />
   );
@@ -911,6 +946,7 @@ export function App() {
                 <span className="muted">A short tour: send, check, save and run requests against httpbin.org.</span>
               </button>
             </div>
+            <div className="welcome-shared">{sharedPanel('welcome')}</div>
             {recent.length > 0 && (
               <div className="welcome-recent">
                 <h3>Recent</h3>
@@ -1052,6 +1088,9 @@ export function App() {
           onAction={onAction}
           onOpenPage={(p) => openPage(p)}
           lockedBy={lockedByOthers}
+          onShare={() => setModal('share')}
+          sharedIn={sync?.linked ? sync.workspaceName : undefined}
+          footer={sharedPanel('sidebar')}
         />
 
         <div className="content">
@@ -1210,6 +1249,7 @@ export function App() {
       {modal === 'settings' && <SettingsDialog onClose={() => setModal(null)} onSaved={() => notify('Settings saved')} />}
       {accountDialog}
       {workspacesDialog}
+      {shareDialog}
       {importDialog}
       {prompt && <PromptDialog state={prompt} onDone={() => setPrompt(null)} />}
       {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div>}

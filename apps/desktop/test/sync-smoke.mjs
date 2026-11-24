@@ -171,10 +171,12 @@ try {
     await ui('.account-form button.primary', { hasText: 'Create account' }).click();
     await ui('.account-user .account-name', { hasText: 'Grace Hopper' }).waitFor();
     const { members } = await lead.getWorkspace(ws.id);
+    // Ada is in already: her Google sign-in (step 4) proved her email, so her invitation was accepted (M11c).
     assert.deepEqual(
       members.map((m) => [m.email, m.role]),
       [
         ['lead@example.com', 'owner'],
+        ['ada@example.com', 'editor'],
         ['grace@example.com', 'viewer'],
       ],
     );
@@ -214,7 +216,7 @@ try {
     await wsDialog().waitFor({ state: 'detached' });
   };
 
-  await check('Ada signs in with Google and joins the team with her invitation link', async () => {
+  await check('Ada signs in with Google: her pending invitation is accepted by itself (M11c)', async () => {
     // The Account dialog is still open after signing out in the last step.
     if (!(await dialog().count())) await ui('button[aria-label=Account]').click();
     idp.user = { sub: 'g-ada', email: 'ada@example.com', email_verified: true, name: 'Ada Lovelace' };
@@ -229,13 +231,12 @@ try {
     await ui('.account-user .account-name', { hasText: 'Ada Lovelace' }).waitFor();
     await ui('.modal-footer button', { hasText: 'Close' }).click();
 
+    // Google vouches for ada@example.com, so the pending invitation needs no link.
     await openWorkspaces();
-    await wsDialog().locator('text=No workspaces yet').waitFor();
-    await ui('button.link-btn', { hasText: 'Join with an invitation' }).click();
-    await ui('input[aria-label="Invitation link"]').fill(adaInvite.url);
-    await ui('.ws-inline-form button', { hasText: 'Join' }).click();
-    await ui('.ws-item.active', { hasText: 'QA team' }).waitFor();
+    await ui('.ws-item', { hasText: 'My Workspace' }).locator('.role-chip', { hasText: 'Only you' }).waitFor();
+    await ui('.ws-item', { hasText: 'QA team' }).click();
     await ui('.ws-title .role-chip', { hasText: 'Editor' }).waitFor();
+    assert.ok((await lead.listInvitations(ws.id)).find((i) => i.id === (adaInvite.added ? '' : adaInvite.invitation.id)).acceptedAt);
     await closeWorkspaces();
   });
 
@@ -245,6 +246,7 @@ try {
     await ui('.collection-name', { hasText: 'Demo API' }).waitFor();
     await ui('button.workspaces-btn', { hasText: 'Workspaces' }).waitFor();
     await openWorkspaces();
+    await ui('.ws-item', { hasText: 'QA team' }).click();
     await ui('.ws-upload button.primary', { hasText: 'Upload “Demo API” here' }).click();
     await ui('.toast', { hasText: 'Uploaded "Demo API" to QA team' }).waitFor();
     await ui('.ws-collections li', { hasText: 'Demo API' }).locator('text=Open now').waitFor();
@@ -299,15 +301,21 @@ try {
     await ui('.ws-inline-form button', { hasText: 'Create' }).click();
     await ui('.ws-item.active', { hasText: 'Payments squad' }).waitFor();
     await ui('.ws-title .role-chip', { hasText: 'Owner' }).waitFor();
-    await ui('input[aria-label="Email to invite"]').fill('grace@example.com');
+    // Henry has no account yet: he gets an invitation (a link to send: this server has no mail set up).
+    await ui('input[aria-label="Email to invite"]').fill('henry@example.com');
     await ui('select[aria-label="Role for the invitation"]').selectOption('viewer');
     await ui('.ws-invite button', { hasText: 'Invite' }).click();
     const url = await ui('input[aria-label="Invitation link to send"]').inputValue();
     assert.ok(url.startsWith(`${base}/invite/`));
-    await ui('.ws-invitations li', { hasText: 'grace@example.com' }).waitFor();
+    await ui('.ws-invitations li', { hasText: 'henry@example.com' }).waitFor();
     if (shots) await page.screenshot({ path: path.join(shots, 'sync-workspaces-dialog.png') });
     await ui('.ws-invitations li button', { hasText: 'Withdraw' }).click();
     await ui('.ws-invitations li').waitFor({ state: 'detached' });
+    // Grace used an invitation link before, so her email is proven: she is added at once, no link.
+    await ui('input[aria-label="Email to invite"]').fill('grace@example.com');
+    await ui('.ws-invite button', { hasText: 'Invite' }).click();
+    await ui('[aria-label="Invitation result"]', { hasText: 'grace@example.com can open “Payments squad” now' }).waitFor();
+    await ui('.ws-members li', { hasText: 'grace@example.com' }).waitFor();
     await closeWorkspaces();
   });
 
@@ -547,6 +555,111 @@ try {
     await banner().locator('text=Lead deleted this collection from QA team').waitFor({ timeout: 10_000 });
     await banner().locator('button', { hasText: 'OK' }).click();
     assert.ok(existsSync(path.join(demo, 'collection.yaml')));
+  });
+
+  // ---------- M11c: sharing like Postman ----------
+  page.on('dialog', (d) => void d.accept());
+  const shareDialog = () => ui('[role=dialog][aria-label^="Share “"]');
+  const shareCopy = path.join(tmp, 'share-demo');
+  await cp(path.resolve(here, '../../../examples/demo-collection'), shareCopy, { recursive: true });
+  let checkoutId;
+
+  await check('Share: the open collection goes into a new team workspace from the Share button', async () => {
+    await pickFolder(shareCopy);
+    await ui('.topbar button', { hasText: 'Open…' }).click();
+    await ui('.collection-name', { hasText: 'Demo API' }).waitFor();
+    await ui('.share-btn', { hasText: 'Share' }).click();
+    await shareDialog().waitFor();
+    await ui('select[aria-label="Team workspace"]').selectOption('__new__');
+    await ui('input[aria-label="New workspace name"]').fill('Checkout team');
+    await shareDialog().locator('button.primary', { hasText: 'Share' }).click();
+    await ui('.share-where', { hasText: 'Shared in Checkout team' }).waitFor();
+    checkoutId = JSON.parse(await readFile(path.join(shareCopy, '.apitest', 'sync.json'), 'utf8')).workspaceId;
+    const shared = await page.evaluate(() => window.api.listShared());
+    const checkout = shared.find((w) => w.id === checkoutId);
+    assert.equal(checkout.name, 'Checkout team');
+    assert.equal(checkout.role, 'owner');
+    assert.deepEqual(
+      checkout.collections.map((c) => [c.name, c.localRoot]),
+      [['Demo API', shareCopy]],
+    );
+  });
+
+  let leadLink;
+  await check('Share: invite the lead by email from the same dialog', async () => {
+    // The lead's password account was never proven, so he gets an invitation (a link here: no mail server).
+    await shareDialog().locator('input[aria-label="Email to invite"]').fill('lead@example.com');
+    await shareDialog().locator('.ws-invite button', { hasText: 'Invite' }).click();
+    leadLink = await shareDialog().locator('input[aria-label="Invitation link to send"]').inputValue();
+    assert.ok(leadLink.startsWith(`${base}/invite/`));
+    await shareDialog().locator('.modal-footer button', { hasText: 'Done' }).click();
+    await ui('.share-btn.shared', { hasText: '☁ Share' }).waitFor();
+    // The sidebar's Shared list shows it, marked as open.
+    await ui('.shared-panel .shared-col.selected', { hasText: 'Demo API' }).waitFor();
+  });
+
+  await check('My Workspace: keep a collection for yourself, then move it to the team', async () => {
+    const scratch = path.join(tmp, 'Scratch requests');
+    await mkdir(scratch);
+    await pickFolder(scratch);
+    await ui('.topbar button', { hasText: 'Open…' }).click();
+    await ui('.collection-name', { hasText: 'Scratch requests' }).waitFor();
+    await ui('.share-btn').click();
+    await shareDialog().locator('button', { hasText: 'Keep in My Workspace' }).click();
+    await shareDialog().locator('text=only you can see it').waitFor();
+    const mine = (await page.evaluate(() => window.api.listShared())).find((w) => w.personal);
+    assert.deepEqual(
+      mine.collections.map((c) => c.name),
+      ['Scratch requests'],
+    );
+    // Move it to the Checkout team.
+    await ui('select[aria-label="Team workspace"]').selectOption(checkoutId);
+    await shareDialog().locator('button.primary', { hasText: 'Move and share' }).click();
+    await ui('.share-where', { hasText: 'Shared in Checkout team' }).waitFor();
+    const after = await page.evaluate(() => window.api.listShared());
+    assert.deepEqual(after.find((w) => w.personal).collections, []);
+    assert.deepEqual(after.find((w) => w.id === checkoutId).collections.map((c) => c.name).sort(), ['Demo API', 'Scratch requests']);
+    const link = JSON.parse(await readFile(path.join(scratch, '.apitest', 'sync.json'), 'utf8'));
+    assert.equal(link.workspaceId, checkoutId);
+    await shareDialog().locator('.modal-footer button', { hasText: 'Done' }).click();
+  });
+
+  await check('a second app: the lead pastes the link and opens the shared collection with one click', async () => {
+    const leadData3 = path.join(tmp, 'lead-user-data-3');
+    const docs = path.join(tmp, 'lead-documents');
+    await mkdir(leadData3, { recursive: true });
+    await mkdir(docs, { recursive: true });
+    const me = (await lead.me()).user;
+    await writeFile(path.join(leadData3, 'account.json'), JSON.stringify({ server: base, user: me, token: lead.token, encrypted: false }));
+    const app3 = await electron.launch({ args: [appDir], cwd: appDir, env: { ...process.env, APITEST_USER_DATA: leadData3, ELECTRON_RENDERER_URL: '' } });
+    try {
+      // Downloads go to Documents/apitest/<workspace>/: keep them in the temp folder.
+      await app3.evaluate(({ app }, d) => app.setPath('documents', d), docs);
+      const page3 = await app3.firstWindow();
+      page3.on('pageerror', (err) => console.error('\n[lead app 3 error]', err));
+      const ui3 = (sel, opts) => page3.locator(sel, opts);
+      // The welcome screen lists what is shared with him.
+      await ui3('.shared-panel.welcome .shared-ws-name', { hasText: 'QA team' }).waitFor();
+      await ui3('.shared-panel button.link-btn', { hasText: 'Paste an invitation link' }).click();
+      await ui3('input[aria-label="Invitation link to join"]').fill(leadLink);
+      await ui3('.shared-join button', { hasText: 'Join' }).click();
+      await ui3('.shared-panel .shared-ws-name', { hasText: 'Checkout team' }).waitFor();
+      await ui3('button[aria-label="Open shared Scratch requests"]').waitFor();
+      await ui3('button[aria-label="Open shared Demo API"]').click();
+      await ui3('.collection-name', { hasText: 'Demo API' }).waitFor();
+      await ui3('.share-btn.shared').waitFor();
+      const root = path.join(docs, 'apitest', 'checkout-team', 'demo-api');
+      assert.ok(existsSync(path.join(root, 'collection.yaml')), 'downloaded into Documents/apitest/<workspace>/');
+      // It is remembered: the list knows the folder, so the next click opens it instead of downloading again.
+      const again = await page3.evaluate(
+        (wid) => window.api.listShared().then((l) => l.find((w) => w.id === wid).collections.find((c) => c.name === 'Demo API').localRoot),
+        checkoutId,
+      );
+      assert.equal(again, root);
+      await ui3('.shared-panel .shared-col.selected', { hasText: 'Demo API' }).waitFor();
+    } finally {
+      await Promise.race([app3.close().catch(() => undefined), new Promise((r) => setTimeout(r, 5000))]);
+    }
   });
 
   console.log('\nSync smoke test passed.');

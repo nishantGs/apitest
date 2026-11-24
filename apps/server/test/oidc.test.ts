@@ -32,7 +32,7 @@ async function signIn(returnTo = RETURN): Promise<URLSearchParams> {
 describe('OIDC sign-in', () => {
   it('lists the provider', async () => {
     const res = await request(`${s.baseUrl}/api/auth/providers`).then((r) => r.body.json());
-    expect(res).toEqual({ password: true, signup: 'invite', oidc: [{ id: 'corp', name: 'Corp SSO' }] });
+    expect(res).toEqual({ password: true, signup: 'invite', email: false, oidc: [{ id: 'corp', name: 'Corp SSO' }] });
   });
 
   it('the first person to sign in gets an account; the one-time code works once', async () => {

@@ -7,6 +7,7 @@ import type { Db, Queryable } from './db.js';
 import { badRequest, conflict, forbidden, HttpError, notFound, unauthorized } from './errors.js';
 import { Hub } from './hub.js';
 import { Locks } from './locks.js';
+import { addedMail, invitationMail, smtpMailer, type Mail, type Mailer } from './mail.js';
 import { OidcService, type OidcClaims } from './oidc.js';
 
 export const SERVER_VERSION = '0.1.0';
@@ -27,7 +28,12 @@ export interface AppDeps {
   /** For tests: how the server talks to OIDC providers. */
   fetchFn?: typeof fetch;
   logger?: boolean;
+  /** How invitation emails go out. Default: SMTP when APITEST_SMTP_URL is set, else none (owners copy links). */
+  mailer?: Mailer;
 }
+
+/** The name of the workspace every account gets for itself. */
+export const PERSONAL_WORKSPACE = 'My Workspace';
 
 /** Small in-memory limiter for sign-in attempts (per IP and email). */
 class Limiter {
@@ -91,6 +97,23 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
   const loginLimiter = new Limiter(10, 10 * 60 * 1000);
   const signupLimiter = new Limiter(20, 60 * 60 * 1000);
   const pollLimiter = new Limiter(30, 10 * 60 * 1000);
+  const mailer: Mailer | undefined =
+    deps.mailer ?? (config.smtpUrl ? smtpMailer(config.smtpUrl, config.mailFrom ?? `apitest <no-reply@${new URL(config.publicUrl).hostname}>`) : undefined);
+
+  /** Sends one email; never throws (the invitation is made either way). Says why it failed, if it did. */
+  async function sendMail(mail: Mail, log: FastifyRequest['log']): Promise<{ emailed: boolean; emailError?: string }> {
+    if (!mailer) return { emailed: false };
+    try {
+      await Promise.race([
+        mailer.send(mail),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('the mail server did not answer in time')), 20_000).unref()),
+      ]);
+      return { emailed: true };
+    } catch (err) {
+      log.warn({ err, to: mail.to }, 'invitation email failed');
+      return { emailed: false, emailError: `The email could not be sent (${(err as Error).message}). Send the link yourself.` };
+    }
+  }
 
   app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, req, reply) => {
     if (err instanceof HttpError) return reply.status(err.status).send({ code: err.code, message: err.message });
@@ -157,15 +180,83 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     return m;
   }
 
-  const summary = (r: { id: string; name: string; role: Role; created_at: Date }) => ({ id: r.id, name: r.name, role: r.role, createdAt: iso(r.created_at) });
+  const summary = (r: { id: string; name: string; role: Role; created_at: Date; personal?: boolean }) => ({
+    id: r.id,
+    name: r.name,
+    role: r.role,
+    createdAt: iso(r.created_at),
+    ...(r.personal ? { personal: true } : {}),
+  });
 
-  async function workspacesOf(userId: string) {
-    const rows = await db.query<{ id: string; name: string; role: Role; created_at: Date }>(
-      `select w.id, w.name, m.role, w.created_at from memberships m join workspaces w on w.id = m.workspace_id where m.user_id = $1 order by w.name, w.created_at`,
-      [userId],
+  /** Every account has a personal workspace; it is made the first time it is needed. */
+  async function ensurePersonal(userId: string): Promise<void> {
+    const [has] = await db.query('select 1 from workspaces where personal_of = $1', [userId]);
+    if (has) return;
+    const id = uuidv7();
+    try {
+      await db.tx(async (q) => {
+        await q.query('insert into workspaces (id, name, created_by, personal_of) values ($1, $2, $3, $3)', [id, PERSONAL_WORKSPACE, userId]);
+        await q.query(`insert into memberships (workspace_id, user_id, role) values ($1, $2, 'owner')`, [id, userId]);
+      });
+    } catch (err) {
+      // Two requests at once: the other one made it.
+      if (!/workspaces_personal|unique|duplicate/i.test((err as Error).message)) throw err;
+    }
+  }
+
+  async function markVerified(q: Queryable, userId: string): Promise<void> {
+    await q.query('update users set email_verified = true where id = $1 and not email_verified', [userId]);
+  }
+
+  async function emailVerified(q: Queryable, userId: string): Promise<boolean> {
+    const [u] = await q.query<{ email_verified: boolean }>('select email_verified from users where id = $1', [userId]);
+    return !!u?.email_verified;
+  }
+
+  /**
+   * An account whose email is proven joins the workspaces it was invited to by
+   * email, without a link (like Postman). Unproven accounts (a password
+   * account nobody checked) still need the link, so nobody can claim someone
+   * else's invitation by signing up with their address.
+   */
+  async function acceptPending(user: User): Promise<void> {
+    if (!(await emailVerified(db, user.id))) return;
+    const pending = await db.query<{ id: string }>('select id from invitations where lower(email) = lower($1) and accepted_at is null and expires_at > now()', [
+      user.email,
+    ]);
+    for (const { id } of pending) {
+      const wid = await db.tx(async (q) => {
+        const [inv] = await q.query<InvitationRow>(
+          `select i.id, i.workspace_id, i.email, i.role, i.expires_at, i.accepted_at, w.name as workspace_name, null as invited_by_name
+             from invitations i join workspaces w on w.id = i.workspace_id where i.id = $1 and i.accepted_at is null`,
+          [id],
+        );
+        if (!inv) return undefined;
+        await acceptInvitation(q, inv, user);
+        return inv.workspace_id;
+      });
+      if (wid) hub.publish({ type: 'members.changed', workspaceId: wid });
+    }
+  }
+
+  /** The user's workspaces, the personal one first (made if missing; email invitations accepted first). */
+  async function workspacesOf(user: User) {
+    await ensurePersonal(user.id);
+    await acceptPending(user);
+    const rows = await db.query<{ id: string; name: string; role: Role; created_at: Date; personal: boolean }>(
+      `select w.id, w.name, m.role, w.created_at, (w.personal_of is not null) as personal
+         from memberships m join workspaces w on w.id = m.workspace_id where m.user_id = $1
+        order by (w.personal_of is null), w.name, w.created_at`,
+      [user.id],
     );
     return rows.map(summary);
   }
+
+  async function isPersonal(q: Queryable, workspaceId: string): Promise<boolean> {
+    const [r] = await q.query<{ personal: boolean }>('select (personal_of is not null) as personal from workspaces where id = $1', [workspaceId]);
+    return !!r?.personal;
+  }
+  const personalOnly = () => conflict(`${PERSONAL_WORKSPACE} is only for you. To share, put the collection in a team workspace (Share).`, 'personal_workspace');
 
   async function ownerCount(q: Queryable, workspaceId: string): Promise<number> {
     const [r] = await q.query<{ n: number }>(`select count(*)::int as n from memberships where workspace_id = $1 and role = 'owner'`, [workspaceId]);
@@ -215,6 +306,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
       [inv.workspace_id, user.id, inv.role],
     );
     await q.query('update invitations set accepted_at = now(), accepted_by = $2 where id = $1', [inv.id, user.id]);
+    // The invitation reached this address: the email is proven.
+    await markVerified(q, user.id);
   }
 
   async function signupAllowed(email: string, inviteToken?: string): Promise<InvitationRow | undefined> {
@@ -243,7 +336,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     return { ok: true, version: SERVER_VERSION, database: db.kind };
   });
 
-  app.get('/api/auth/providers', async () => ({ password: true, signup: config.signup, oidc: oidc.providers() }));
+  // email: invitations are sent by email (else owners copy the link).
+  app.get('/api/auth/providers', async () => ({ password: true, signup: config.signup, oidc: oidc.providers(), email: !!mailer }));
 
   app.post('/api/auth/register', async (req) => {
     const b = (req.body ?? {}) as Record<string, unknown>;
@@ -288,7 +382,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
 
   app.get('/api/me', async (req) => {
     const user = await requireUser(req);
-    return { user, workspaces: await workspacesOf(user.id) };
+    return { user, workspaces: await workspacesOf(user) };
   });
 
   // ----- OIDC -----
@@ -305,7 +399,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
       'select u.id, u.email, u.name from user_identities i join users u on u.id = i.user_id where i.provider = $1 and i.subject = $2',
       [c.provider, c.subject],
     );
-    if (linked) return toUser(linked);
+    if (linked) {
+      if (c.emailVerified && c.email && c.email.toLowerCase() === linked.email.toLowerCase()) await markVerified(db, linked.id);
+      return toUser(linked);
+    }
     if (!c.email || !EMAIL_RE.test(c.email)) throw forbidden('The sign-in provider did not share an email address');
     const email = c.email.toLowerCase();
     const [existing] = await db.query<User>('select id, email, name from users where lower(email) = $1', [email]);
@@ -313,12 +410,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
       // Joining an existing account needs the provider to vouch for the address.
       if (!c.emailVerified) throw conflict(`An account for ${email} exists already. Sign in with your password.`, 'email_taken');
       await db.query('insert into user_identities (provider, subject, user_id, email) values ($1, $2, $3, $4) on conflict do nothing', [c.provider, c.subject, existing.id, email]);
+      await markVerified(db, existing.id);
       return toUser(existing);
     }
     await signupAllowed(email);
     const user: User = { id: uuidv7(), email, name: (c.name ?? email.split('@')[0]).slice(0, 200) };
     await db.tx(async (q) => {
-      await q.query('insert into users (id, email, name) values ($1, $2, $3)', [user.id, user.email, user.name]);
+      await q.query('insert into users (id, email, name, email_verified) values ($1, $2, $3, $4)', [user.id, user.email, user.name, !!c.emailVerified]);
       await q.query('insert into user_identities (provider, subject, user_id, email) values ($1, $2, $3, $4)', [c.provider, c.subject, user.id, email]);
     });
     return user;
@@ -425,7 +523,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     return { id, name, role: 'owner', createdAt: iso(row.created_at) };
   });
 
-  app.get('/api/workspaces', async (req) => workspacesOf((await requireUser(req)).id));
+  app.get('/api/workspaces', async (req) => workspacesOf(await requireUser(req)));
 
   async function members(workspaceId: string) {
     const rows = await db.query<{ user_id: string; email: string; name: string; role: Role }>(
@@ -468,7 +566,10 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     const user = await requireUser(req);
     const { wid } = req.params as { wid: string };
     const m = await requireRole(wid, user, 'viewer');
-    const [w] = await db.query<{ id: string; name: string; created_at: Date }>('select id, name, created_at from workspaces where id = $1', [wid]);
+    const [w] = await db.query<{ id: string; name: string; created_at: Date; personal: boolean }>(
+      'select id, name, created_at, (personal_of is not null) as personal from workspaces where id = $1',
+      [wid],
+    );
     return { workspace: summary({ ...w, role: m.role }), members: await members(wid), collections: await collections(db, wid) };
   });
 
@@ -487,6 +588,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     const user = await requireUser(req);
     const { wid } = req.params as { wid: string };
     await requireRole(wid, user, 'owner');
+    if (await isPersonal(db, wid)) throw conflict(`${PERSONAL_WORKSPACE} can't be deleted (every account has one). Delete its collections instead.`, 'personal_workspace');
     await db.query('delete from workspaces where id = $1', [wid]);
     hub.drop(wid, 'The workspace was deleted');
     return { ok: true };
@@ -506,6 +608,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     if (!ROLES.includes(role)) throw badRequest('role must be owner, editor or viewer');
     await db.tx(async (q) => {
       await requireRole(wid, user, 'owner', q);
+      if (await isPersonal(q, wid)) throw personalOnly();
       const target = isId(uid) ? await membership(q, wid, uid) : undefined;
       if (!target) throw notFound('That person is not a member of this workspace');
       if (target.role === 'owner' && role !== 'owner' && (await ownerCount(q, wid)) === 1) {
@@ -542,7 +645,8 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
   app.post('/api/workspaces/:wid/invitations', async (req) => {
     const user = await requireUser(req);
     const { wid } = req.params as { wid: string };
-    await requireRole(wid, user, 'owner');
+    const ws = await requireRole(wid, user, 'owner');
+    if (await isPersonal(db, wid)) throw personalOnly();
     const b = (req.body ?? {}) as Record<string, unknown>;
     const email = str(b.email).toLowerCase();
     const role = (str(b.role) || 'editor') as Role;
@@ -550,6 +654,15 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
     if (!ROLES.includes(role)) throw badRequest('role must be owner, editor or viewer');
     const [already] = await db.query('select 1 from memberships m join users u on u.id = m.user_id where m.workspace_id = $1 and lower(u.email) = $2', [wid, email]);
     if (already) throw conflict(`${email} is already a member of this workspace`, 'already_member');
+    // Someone whose email is proven is added straight away, like sharing in Postman.
+    const [known] = await db.query<User & { email_verified: boolean }>('select id, email, name, email_verified from users where lower(email) = $1', [email]);
+    if (known?.email_verified) {
+      await db.query('insert into memberships (workspace_id, user_id, role) values ($1, $2, $3) on conflict do nothing', [wid, known.id, role]);
+      await db.query('delete from invitations where workspace_id = $1 and lower(email) = $2 and accepted_at is null', [wid, email]);
+      hub.publish({ type: 'members.changed', workspaceId: wid });
+      const mail = await sendMail(addedMail({ to: known.email, inviter: user.name || user.email, workspace: ws.name, role }), req.log);
+      return { added: true, member: { userId: known.id, email: known.email, name: known.name, role }, ...mail };
+    }
     const token = newToken(24);
     const id = uuidv7();
     // A new invitation replaces an unused one for the same address.
@@ -558,10 +671,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
       `insert into invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at) values ($1, $2, $3, $4, $5, $6, now() + interval '7 days') returning expires_at`,
       [id, wid, email, role, tokenHash(token), user.id],
     );
+    const url = `${config.publicUrl}/invite/${token}`;
+    const mail = await sendMail(invitationMail({ to: email, inviter: user.name || user.email, workspace: ws.name, role, url, expires: new Date(row.expires_at) }), req.log);
     return {
+      added: false,
       invitation: { id, email, role, expiresAt: iso(row.expires_at), acceptedAt: null },
       token,
-      url: `${config.publicUrl}/invite/${token}`,
+      url,
+      ...mail,
     };
   });
 
@@ -600,7 +717,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance & { hub: 
       return inv.workspace_id;
     });
     hub.publish({ type: 'members.changed', workspaceId: wid });
-    return (await workspacesOf(user.id)).find((w) => w.id === wid);
+    return (await workspacesOf(user)).find((w) => w.id === wid);
   });
 
   /** The page an invitation link opens: what it is for, and how to accept it in the app. */

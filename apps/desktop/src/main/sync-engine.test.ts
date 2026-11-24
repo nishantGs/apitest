@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import WebSocket from 'ws';
-import { FileStore, SyncClient, flattenRequests, itemHashes, readSyncLink, writeItemsToFolder, writeSyncLink, type SyncItem } from '@apitest/core';
+import { FileStore, SyncClient, flattenRequests, itemHashes, readSyncLink, writeItemsToFolder, writeSyncLink, type InviteResult, type SyncItem } from '@apitest/core';
 import { startServer, type TestServer } from '../../../server/test/helpers.js';
 import type { SyncEvent } from '../shared/ipc.js';
 import { SyncEngine } from './sync-engine.js';
@@ -28,18 +28,26 @@ afterAll(async () => {
   await rm(tmp, { recursive: true, force: true });
 });
 
+/** The link token of an invitation (people with a proven email are added at once instead, M11c). */
+const tokenOf = (r: InviteResult) => (r.added ? '' : r.token);
+/** Invites someone into a workspace; they use the link unless they were added at once. */
+async function addTo(wid: string, who: SyncClient, email: string, role: 'editor' | 'viewer') {
+  const r = await lead.invite(wid, email, role);
+  if (!r.added) await who.acceptInvitation(r.token);
+}
+
 let n = 0;
 /** A workspace with the demo collection, and a linked folder per person (as Open makes it), each with its own engine. */
 async function setup() {
   const ws = await lead.createWorkspace(`W${++n}`);
   if (n === 1) {
     const inv = await lead.invite(ws.id, 'bob@example.com', 'editor');
-    await bob.register({ email: 'bob@example.com', password: 'bob password', name: 'Bob', inviteToken: inv.token });
+    await bob.register({ email: 'bob@example.com', password: 'bob password', name: 'Bob', inviteToken: tokenOf(inv) });
     const vi = await lead.invite(ws.id, 'vera@example.com', 'viewer');
-    await vera.register({ email: 'vera@example.com', password: 'vera password', name: 'Vera', inviteToken: vi.token });
+    await vera.register({ email: 'vera@example.com', password: 'vera password', name: 'Vera', inviteToken: tokenOf(vi) });
   } else {
-    await bob.acceptInvitation((await lead.invite(ws.id, 'bob@example.com', 'editor')).token);
-    await vera.acceptInvitation((await lead.invite(ws.id, 'vera@example.com', 'viewer')).token);
+    await addTo(ws.id, bob, 'bob@example.com', 'editor');
+    await addTo(ws.id, vera, 'vera@example.com', 'viewer');
   }
   const col = await new FileStore().open(demoDir);
   await lead.uploadCollection(ws.id, col);

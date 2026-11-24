@@ -32,6 +32,10 @@ export interface ServerConfig {
   bodyLimit: number;
   sessionDays: number;
   logLevel: string;
+  /** smtp(s)://user:pass@host:port for invitation emails. Without it, owners copy the link by hand. */
+  smtpUrl?: string;
+  /** The sender of those emails, e.g. "apitest <apitest@example.com>". */
+  mailFrom?: string;
 }
 
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfig {
@@ -81,5 +85,7 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     bodyLimit: Number(env.APITEST_MAX_UPLOAD_MB ?? 50) * 1024 * 1024,
     sessionDays: Number(env.APITEST_SESSION_DAYS ?? 30),
     logLevel: env.LOG_LEVEL ?? 'info',
+    smtpUrl: env.APITEST_SMTP_URL || undefined,
+    mailFrom: env.APITEST_MAIL_FROM || undefined,
   };
 }
