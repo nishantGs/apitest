@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Collection, CollectionItem, FolderItem, RequestDef, RequestItem, RequestResult, Variable } from '@apitest/core';
+import { CONFLICT_MESSAGE, type Collection, type CollectionItem, type FolderItem, type GitStatus, type RequestDef, type RequestItem, type RequestResult, type Variable } from '@apitest/core';
 import type { AccountInfo, SyncEvent, SyncStatus, HistoryEntry, ImportOutcome, ImportPreview, ImportTarget, OnboardingState } from '@shared/ipc';
 import { Sidebar, type TreeAction } from './components/Sidebar';
 import { RequestEditor } from './components/RequestEditor';
@@ -22,6 +22,7 @@ import { AccountDialog } from './components/AccountDialog';
 import { WorkspacesDialog } from './components/WorkspacesDialog';
 import { ShareDialog } from './components/ShareDialog';
 import { SharedPanel } from './components/SharedPanel';
+import { GitDialog } from './components/GitDialog';
 import { SyncBanner } from './components/SyncBanner';
 import { GettingStarted } from './components/GettingStarted';
 import { FolderPage } from './components/FolderPage';
@@ -104,7 +105,9 @@ export function App() {
     setOnboarding(onboardingRef.current);
     void api.updateOnboarding({ dismissed: true }).catch(() => undefined);
   };
-  const [modal, setModal] = useState<'env' | 'curl' | 'quick' | 'cookies' | 'settings' | 'account' | 'workspaces' | 'share' | null>(null);
+  const [modal, setModal] = useState<'env' | 'curl' | 'quick' | 'cookies' | 'settings' | 'account' | 'workspaces' | 'share' | 'git' | null>(null);
+  /** The open collection's git state (M9; read-only). */
+  const [git, setGit] = useState<GitStatus | null>(null);
   /** Goes up when something was shared, moved or joined: the Shared list loads again (M11c). */
   const [sharedKey, setSharedKey] = useState(0);
   /** The sync-server account (who is signed in where); the token stays in the main process. */
@@ -441,6 +444,33 @@ export function App() {
   }, [tabs, sync?.linked, collection?.root, locks, notify]);
 
   /** Requests someone else is editing: id → their name. */
+  // Git (M9): refreshed when the collection opens or reloads (files changed on disk), when git work is done
+  // outside the app (main watches .git), and when the window gets the focus. Debounced: a pull changes a lot at once.
+  const gitTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const refreshGit = useCallback((root: string | undefined) => {
+    clearTimeout(gitTimer.current);
+    if (!root) return;
+    gitTimer.current = setTimeout(() => {
+      void api
+        .gitStatus(root)
+        .then((st) => root === rootRef.current && setGit(st))
+        .catch(() => undefined);
+    }, 250);
+  }, []);
+  useEffect(() => {
+    setGit(null);
+    refreshGit(openRoot);
+  }, [openRoot, refreshGit]);
+  useEffect(() => refreshGit(rootRef.current ?? undefined), [collection, refreshGit]);
+  useEffect(() => api.onGitChanged((root) => root === rootRef.current && refreshGit(root)), [refreshGit]);
+  useEffect(() => {
+    const onFocus = () => refreshGit(rootRef.current ?? undefined);
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshGit]);
+  const gitFiles = useMemo(() => (git?.repo ? Object.fromEntries(git.files.map((f) => [f.path, f.state])) : {}), [git]);
+  const conflicts = collection?.errors.filter((e) => e.message === CONFLICT_MESSAGE) ?? [];
+
   // Presence (M12): tell the server which request this window shows (none while on a page, the runner or history).
   const viewingId = view === 'request' && activeReq?.requestId ? activeReq.requestId : null;
   useEffect(() => {
@@ -1097,6 +1127,15 @@ export function App() {
       {syncNews && (
         <SyncBanner event={syncNews} workspaceName={sync?.workspaceName} onReload={reloadFromWorkspace} onDismiss={() => setSyncNews(null)} />
       )}
+      {conflicts.length > 0 && (
+        <div className="sync-banner warn" role="alert" aria-label="Merge conflict">
+          <span className="grow">
+            <b>Merge conflict</b> in {conflicts.map((c) => c.path).join(', ')}. Open {conflicts.length === 1 ? 'it' : 'them'} in your editor, keep the right lines, delete the
+            &lt;&lt;&lt;&lt;&lt;&lt;&lt; ======= &gt;&gt;&gt;&gt;&gt;&gt;&gt; lines and save. Until then {conflicts.length === 1 ? 'that file is' : 'those files are'} left out.
+          </span>
+          <button onClick={() => setModal('git')}>Git…</button>
+        </div>
+      )}
       {!syncNews && syncPending?.message && (
         <div className={`sync-banner ${syncPending.viewOnly ? '' : 'warn'}`} role="status" aria-label="Changes not shared yet">
           <span className="grow">
@@ -1117,6 +1156,8 @@ export function App() {
           onOpenPage={(p) => openPage(p)}
           lockedBy={lockedByOthers}
           viewedBy={viewedBy}
+          git={git?.repo ? { branch: git.branch, ahead: git.ahead, behind: git.behind, changed: git.files.length, files: gitFiles } : undefined}
+          onGit={() => setModal('git')}
           here={[...new Set(viewers.map((v) => v.name))]}
           onShare={() => setModal('share')}
           sharedIn={sync?.linked ? sync.workspaceName : undefined}
@@ -1288,6 +1329,7 @@ export function App() {
       {accountDialog}
       {workspacesDialog}
       {shareDialog}
+      {modal === 'git' && <GitDialog root={collection.root} status={git} onClose={() => setModal(null)} onRefresh={() => refreshGit(collection.root)} />}
       {importDialog}
       {prompt && <PromptDialog state={prompt} onDone={() => setPrompt(null)} />}
       {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div>}

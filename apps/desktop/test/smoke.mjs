@@ -6,6 +6,7 @@
 // Set SMOKE_SCREENSHOTS=<dir> to save screenshots along the way.
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -1010,6 +1011,72 @@ scripts:
   });
 
   // ---------- M8: first run ----------
+  // ---------- M9: git (the app reads git; the test plays the person's git tool) ----------
+  const gitCli = (...args) =>
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.autocrlf=false', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  let hasGit = true;
+  try {
+    execFileSync('git', ['--version']);
+  } catch {
+    hasGit = false;
+  }
+
+  if (hasGit) {
+    await check('git: branch and changed files of a collection in a repository', async () => {
+      gitCli('init', '-q', '-b', 'main');
+      gitCli('add', '-A');
+      gitCli('commit', '-q', '-m', 'collection');
+      // Back to the demo collection (an import step opened another one).
+      await app.evaluate(({ dialog }, f) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] });
+      }, root);
+      await ui('.topbar button', { hasText: 'Open…' }).click();
+      await ui('.collection-name', { hasText: 'Demo API' }).waitFor();
+      await ui('.git-line', { hasText: 'no changes' }).waitFor({ timeout: 10_000 });
+      // A save in the app: the git line and the request's row show the change.
+      await ui('.tree-row.request', { hasText: 'Get user' }).first().click();
+      await ui('input[aria-label="Request name"]').fill('Get user (git)');
+      await page.keyboard.press('Control+s');
+      await ui('.git-line', { hasText: '⎇ main' }).locator('.git-changed', { hasText: '1 changed' }).waitFor({ timeout: 10_000 });
+      await ui('.tree-row.request', { hasText: 'Get user (git)' }).locator('.git-mark', { hasText: 'M' }).waitFor();
+      // Committing in another tool: the app notices (it watches .git) and the change is gone.
+      gitCli('commit', '-q', '-am', 'rename');
+      await ui('.git-line', { hasText: 'no changes' }).waitFor({ timeout: 10_000 });
+      assert.equal(await ui('.tree-row .git-mark').count(), 0);
+    });
+
+    await check('git: a file with conflict markers is reported, not skipped', async () => {
+      const file = path.join(root, 'users', '02-get-user.yaml');
+      const good = await readFile(file, 'utf8');
+      await writeFile(file, `<<<<<<< HEAD\n${good}=======\n${good.replace('Get user (git)', 'Get user (theirs)')}>>>>>>> origin/main\n`);
+      await ui('[role=alert][aria-label="Merge conflict"]', { hasText: 'users/02-get-user.yaml' }).waitFor({ timeout: 10_000 });
+      await ui('.load-errors', { hasText: 'Merge conflict' }).waitFor();
+      await writeFile(file, good);
+      await ui('[aria-label="Merge conflict"]').waitFor({ state: 'detached', timeout: 10_000 });
+      await ui('.tree-row.request', { hasText: 'Get user (git)' }).waitFor();
+    });
+
+    await check('git: the commit check finds a secret in a shared file without showing it', async () => {
+      const local = YAML.parse(await readFile(path.join(root, '.apitest', 'local.yaml'), 'utf8'));
+      const secretValue = Object.values(local.environments ?? {}).map((e) => e.password).find(Boolean);
+      assert.ok(secretValue, 'the environment password is a local secret by now');
+      await writeFile(path.join(root, 'notes.txt'), `login with ${secretValue}\n`);
+      await ui('.git-line').click();
+      const dlg = ui('[role=dialog][aria-label="Git"]');
+      await dlg.locator('.git-files li', { hasText: 'notes.txt' }).waitFor();
+      await dlg.locator('button', { hasText: 'Check before commit' }).click();
+      const problems = dlg.locator('[aria-label="Commit check problems"]');
+      await problems.locator('li', { hasText: 'notes.txt contains the value of password (environment local)' }).waitFor();
+      // The problems name the variable, never the value (the demo's value is the word "secret", so match whole words).
+      const shown = await problems.innerText();
+      assert.equal(new RegExp(`\\b${secretValue}\\b`).test(shown), false, 'the value is never shown');
+      await rm(path.join(root, 'notes.txt'));
+      await dlg.locator('button', { hasText: 'Check before commit' }).click();
+      await dlg.locator('.pass-text', { hasText: 'Nothing local would be committed' }).waitFor();
+      await dlg.locator('.modal-footer button', { hasText: 'Close' }).click();
+    });
+  }
+
   await check('first run: welcome screen, sample collection, getting started', async () => {
     // A second app with fresh settings, like a new install.
     const freshData = path.join(tmp, 'fresh-user-data');

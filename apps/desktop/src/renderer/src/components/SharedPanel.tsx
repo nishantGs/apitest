@@ -116,7 +116,7 @@ export function SharedPanel({ account, openRoot, refreshKey, onOpen, onSignIn, n
     );
 
   return (
-    <section className={`shared-panel ${variant}`} aria-label="Shared" onContextMenu={(e) => e.stopPropagation()}>
+    <section className={`shared-panel shared-in-${variant}`} aria-label="Shared" onContextMenu={(e) => e.stopPropagation()}>
       {header}
       {!collapsed && (
         <div className="shared-body">

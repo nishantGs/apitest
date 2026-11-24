@@ -27,3 +27,4 @@ export * from './network.js';
 export * from './oauth2.js';
 export * from './scripts/index.js';
 export * from './snippets.js';
+export * from './git.js';

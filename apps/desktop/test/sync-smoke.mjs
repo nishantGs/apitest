@@ -685,7 +685,7 @@ try {
       page3.on('pageerror', (err) => console.error('\n[lead app 3 error]', err));
       const ui3 = (sel, opts) => page3.locator(sel, opts);
       // The welcome screen lists what is shared with him.
-      await ui3('.shared-panel.welcome .shared-ws-name', { hasText: 'QA team' }).waitFor();
+      await ui3('.shared-panel.shared-in-welcome .shared-ws-name', { hasText: 'QA team' }).waitFor();
       await ui3('.shared-panel button.link-btn', { hasText: 'Paste an invitation link' }).click();
       await ui3('input[aria-label="Invitation link to join"]').fill(leadLink);
       await ui3('.shared-join button', { hasText: 'Join' }).click();

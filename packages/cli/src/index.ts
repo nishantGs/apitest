@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import YAML from 'yaml';
 import {
   addEnvironments,
+  checkShared,
   countItems,
   createCollection,
   IMPORT_FORMATS_HELP,
@@ -65,6 +66,7 @@ Usage:
   apitest init <dir> [--name <name>] [--sample]
   apitest import <file>... [-o <dir>]
   apitest import-curl "<curl command>" [-o <file.yaml>] [--name <name>]
+  apitest check [collection-dir]
 
 Run options:
   -e, --env <name>        Environment to use (from <collection>/environments)
@@ -109,7 +111,12 @@ environment files, -o must point at an existing collection.
                           (your assertions and scripts are kept), new ones are
                           added, nothing is deleted
 
-Exit codes: 0 all passed, 1 test failures, 2 usage or config error
+Check looks for anything local that would be committed to git: .apitest/ (local
+values, secrets, tokens) must be ignored and untracked, no secret value may
+appear in a shared file, and no file may still have merge conflict markers.
+Use it as a pre-commit hook. Exit code 1 when it finds something.
+
+Exit codes: 0 all passed, 1 test failures (or check problems), 2 usage or config error
 
 Variables: use {{name}} anywhere. Built-ins: {{$uuid}}, {{$timestamp}},
 {{$isoTimestamp}}, {{$randomInt}}, {{$env.NAME}} (reads an OS environment variable).
@@ -134,6 +141,8 @@ async function main(argv: string[]): Promise<number> {
       return cmdImport(rest);
     case 'import-curl':
       return cmdImportCurl(rest);
+    case 'check':
+      return cmdCheck(rest);
     default:
       throw new UsageError(`Unknown command "${cmd}". Run "apitest --help".`);
   }
@@ -439,6 +448,22 @@ function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// ---------- check (M9) ----------
+async function cmdCheck(args: string[]): Promise<number> {
+  const { positionals } = parseArgs({ args, allowPositionals: true, options: { 'no-color': { type: 'boolean' } } });
+  const dir = path.resolve(positionals[0] ?? '.');
+  if (!existsSync(path.join(dir, 'collection.yaml'))) throw new UsageError(`${dir} has no collection.yaml. Usage: apitest check [collection-dir]`);
+  const res = await checkShared(dir);
+  if (res.ok) {
+    console.log(`${TICK} Nothing local would be committed (${res.files} files checked)`);
+    return 0;
+  }
+  for (const p of res.problems) console.log(`${CROSS} ${p.message}`);
+  console.log(`
+${res.problems.length} problem${res.problems.length === 1 ? '' : 's'} in ${res.files} files checked. Values are never printed.`);
+  return 1;
 }
 
 // ---------- init ----------

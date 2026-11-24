@@ -18,6 +18,8 @@ import type {
   RunSummary,
   SavedExample,
   TeamRun,
+  GitStatus,
+  SharedCheck,
 } from '@apitest/core';
 
 /** Channel names. Request/response channels use ipcMain.handle; events use webContents.send. */
@@ -108,6 +110,9 @@ export const IPC = {
   runsList: 'runs:list',
   runsGet: 'runs:get',
   workspaceUnlink: 'workspace:unlink',
+  gitStatus: 'git:status',
+  gitCheck: 'git:check',
+  gitChanged: 'git:changed',
 } as const;
 
 export type WorkspaceRoleName = 'owner' | 'editor' | 'viewer';
@@ -589,4 +594,10 @@ export interface DesktopApi {
   getTeamRun(root: string, runId: string): Promise<TeamRun>;
   /** Stop sharing (M12): unlinks the folder (files stay, same ids); `remove` also deletes it from the workspace. */
   unlinkCollection(root: string, remove: boolean): Promise<void>;
+  /** M9: the collection's git state (read-only; the app never commits, pulls or pushes). */
+  gitStatus(root: string): Promise<GitStatus>;
+  /** M9: the commit check: nothing local (values, secrets, tokens, .apitest/) would be committed. */
+  checkBeforeCommit(root: string): Promise<SharedCheck>;
+  /** Git work done outside the app (commit, checkout, pull) for the collection in the window. */
+  onGitChanged(cb: (root: string) => void): () => void;
 }

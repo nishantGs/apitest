@@ -7,6 +7,7 @@ import { isId, legacyId, uuidv7 } from './ids.js';
 import { applyLocalPatch, emptyLocalState, readLocalState, writeLocalState } from './local-state.js';
 import { parseVariables, serializeVariables } from './variables.js';
 import {
+  CONFLICT_MESSAGE,
   FORMAT_VERSION,
   HTTP_METHODS,
   type Auth,
@@ -58,8 +59,16 @@ const SKIP_DIRS = new Set([ENV_DIR, 'node_modules', 'reports']);
 
 const isYaml = (f: string) => f.endsWith('.yaml') || f.endsWith('.yml');
 
+/** True when a file still has git's merge conflict markers (a "<<<<<<<" line and a ">>>>>>>" line). */
+export function hasConflictMarkers(text: string): boolean {
+  return /^<{7}(?: |$)/m.test(text) && /^>{7}(?: |$)/m.test(text);
+}
+
+
 async function readYaml(file: string): Promise<unknown> {
   const text = await readFile(file, 'utf8');
+  // A half-merged file must never be read as if it were fine (YAML may even parse it).
+  if (hasConflictMarkers(text)) throw new Error(CONFLICT_MESSAGE);
   return YAML.parse(text) ?? {};
 }
 

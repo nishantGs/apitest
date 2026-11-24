@@ -270,6 +270,7 @@ apitest run ./my-api -e local --persist-vars              # keep what scripts se
 
 apitest init ./my-api
 apitest init ./tour --sample                              # the sample collection (calls httpbin.org)
+apitest check ./my-api                                    # nothing local (secrets, .apitest/) would be committed; exit 1 if so
 apitest import-curl "curl -X POST https://x.io/a -d '{\"a\":1}'" -o ./my-api/new.yaml
 
 apitest import my-api.postman_collection.json staging.postman_environment.json -o ./my-api

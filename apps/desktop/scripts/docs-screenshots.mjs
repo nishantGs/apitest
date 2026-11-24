@@ -8,6 +8,7 @@
 // nothing on this machine is touched. Run it again after UI changes.
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { _electron as electron } from 'playwright-core';
 import WebSocket from 'ws';
@@ -142,6 +143,26 @@ try {
   await ui('.import-summary').waitFor();
   await shot('import');
   await closeModal();
+
+  // 8b. Git (M9): the collection kept in a repository; one request changed, one new, then the commit check
+  const gitCli = (...args) =>
+    execFileSync('git', ['-c', 'user.name=Ada', '-c', 'user.email=ada@example.com', '-c', 'core.autocrlf=false', ...args], { cwd: root, stdio: 'ignore' });
+  gitCli('init', '-q', '-b', 'main');
+  gitCli('add', '-A');
+  gitCli('commit', '-q', '-m', 'API tests');
+  await ui('.tree-row.request', { hasText: 'Delete user' }).click();
+  await ui('input[aria-label="Request name"]').fill('Delete user by id');
+  await page.keyboard.press('Control+s');
+  await writeFile(path.join(root, 'users', '05-update-user.yaml'), 'name: Update user\nmethod: PATCH\nurl: "{{baseUrl}}/users/1"\n');
+  await ui('.tree-row.request', { hasText: 'Update user' }).waitFor();
+  await ui('.git-line .git-changed', { hasText: '2 changed' }).waitFor({ timeout: 10_000 });
+  await ui('.git-line').click();
+  await ui('[role=dialog][aria-label="Git"] button', { hasText: 'Check before commit' }).click();
+  await ui('[role=dialog][aria-label="Git"] .git-problems, [role=dialog][aria-label="Git"] .pass-text').first().waitFor();
+  await shot('git');
+  await closeModal();
+  gitCli('add', '-A');
+  gitCli('commit', '-q', '-m', 'Delete user by id, Update user');
 
   // 9. Account: the team's server, Google or email and password
   await ui('button[aria-label=Account]').click();

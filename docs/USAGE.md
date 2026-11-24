@@ -162,7 +162,7 @@ Importing a newer version of the same file into the collection it came from **up
 
 There are two ways to share a collection.
 
-**With git.** Keep the collection folder in a repository. Everything shared (requests, environments, examples) is committed; `.apitest/` (secrets, local values, tokens) ignores itself. Teammates clone it and open the folder.
+**With git.** Keep the collection folder in a repository. Everything shared (requests, environments, examples) is committed; `.apitest/` (secrets, local values, tokens) ignores itself. Teammates clone it and open the folder. The app shows the branch and your changes, notices pulls and checkouts by itself, reports merge conflicts, and checks that nothing local is about to be committed. It never commits, pulls or pushes for you. See [Working as a team with git](GIT.md).
 
 **With a workspace on your team's apitest server**, like sharing in Postman. The collections stay in sync by themselves, with accounts, roles and edit locks. Someone in your team runs the server: see [deploy/README.md](../deploy/README.md).
 

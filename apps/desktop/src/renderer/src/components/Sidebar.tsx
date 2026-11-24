@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Collection, CollectionItem } from '@apitest/core';
+import type { Collection, CollectionItem, GitFileState } from '@apitest/core';
+import { GIT_MARK } from './GitDialog';
 import { METHOD_CLASS, parentPath, storageGet, storageSet } from '../lib/util';
 
 export type TreeAction =
@@ -35,6 +36,9 @@ interface Props {
   onShare: () => void;
   /** Shared in a workspace: its name (shown on the Share button). */
   sharedIn?: string;
+  /** M9: the collection's git state, when it is in a repository: path → state for changed files. */
+  git?: { branch?: string; ahead: number; behind: number; changed: number; files: Record<string, GitFileState> };
+  onGit?: () => void;
   /** Below the tree: the Shared list (M11c). */
   footer?: ReactNode;
 }
@@ -54,7 +58,7 @@ function canDrop(path: string, isFolder: boolean, target: string): boolean {
   return true;
 }
 
-export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onAction, onOpenPage, lockedBy, viewedBy, here, onShare, sharedIn, footer }: Props) {
+export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onAction, onOpenPage, lockedBy, viewedBy, here, onShare, sharedIn, git, onGit, footer }: Props) {
   const storeKey = `collapsed:${collection.root}`;
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(JSON.parse(storageGet(storeKey) ?? '[]')));
   const [menu, setMenu] = useState<Menu | null>(null);
@@ -183,6 +187,11 @@ export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onActi
                 🔒 {lockedBy[r.id]}
               </span>
             )}
+            {git?.files[it.path] && (
+              <span className={`git-mark git-${git.files[it.path]}`} title={`git: ${GIT_MARK[git.files[it.path]].label}`}>
+                {GIT_MARK[git.files[it.path]].letter}
+              </span>
+            )}
             {r.id && viewedBy?.[r.id] && <Faces names={viewedBy[r.id]} verb="viewing this request" />}
             {dirtyPaths.has(it.path) && <span className="dirty-dot" title="Unsaved changes" />}
             {it.examples?.length ? (
@@ -279,6 +288,15 @@ export function Sidebar({ collection, selectedPath, dirtyPaths, onSelect, onActi
           ⋯
         </button>
       </div>
+      {git && (
+        <button className="git-line" onClick={onGit} title="Git: changed files and the commit check">
+          <span>⎇ {git.branch ?? 'detached'}</span>
+          {git.ahead > 0 && <span title="Commits to push">↑{git.ahead}</span>}
+          {git.behind > 0 && <span title="Commits to pull">↓{git.behind}</span>}
+          <span className="grow" />
+          <span className={git.changed ? 'git-changed' : 'muted'}>{git.changed ? `${git.changed} changed` : 'no changes'}</span>
+        </button>
+      )}
       {collection.errors.length > 0 && (
         <div className="load-errors">
           {collection.errors.map((e) => (

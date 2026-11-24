@@ -413,6 +413,54 @@ export interface TeamRun {
   run: SharedRun;
 }
 
+/** M9: the load error of a collection file that still has git's conflict markers. */
+export const CONFLICT_MESSAGE =
+  'Merge conflict: this file still has the <<<<<<< ======= >>>>>>> lines git added. Open it in your editor, keep the right lines, delete the markers and save.';
+
+/** M9: a file of the collection as git sees it. */
+export type GitFileState = 'modified' | 'new' | 'deleted' | 'renamed' | 'conflict';
+
+export interface GitFile {
+  /** Relative to the collection root, with "/". */
+  path: string;
+  state: GitFileState;
+  /** Renamed: where it was. */
+  from?: string;
+  /** In the index (git add) already. */
+  staged: boolean;
+}
+
+/** M9: the collection's git state. `repo: false` when it isn't in a repository or git is missing. */
+export type GitStatus =
+  | { repo: false; reason: 'not-a-repo' | 'git-missing' | 'error'; message?: string }
+  | {
+      repo: true;
+      /** Undefined on a detached HEAD. */
+      branch?: string;
+      upstream?: string;
+      ahead: number;
+      behind: number;
+      /** Changed, new, deleted, renamed and conflicted files of this collection (not .apitest/). */
+      files: GitFile[];
+      /** The repository's .git folder (absolute), to notice commits, checkouts and pulls. */
+      gitDir: string;
+    };
+
+/** M9 commit check: something local that would be (or is) shared. Never carries the secret value. */
+export interface SharedCheckProblem {
+  kind: 'local-tracked' | 'local-not-ignored' | 'secret-in-file' | 'secret-in-shared-variable' | 'conflict';
+  /** The file, relative to the collection root. */
+  path: string;
+  message: string;
+}
+
+export interface SharedCheck {
+  ok: boolean;
+  /** How many files were checked. */
+  files: number;
+  problems: SharedCheckProblem[];
+}
+
 /** Built-in {{$...}} variables, for the docs and the app's autocomplete. */
 export const DYNAMIC_VARIABLES: { name: string; description: string }[] = [
   { name: '$uuid', description: 'A random UUID (also $guid)' },

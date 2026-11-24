@@ -36,6 +36,8 @@ import {
   slugify,
   toCurl,
   toSharedRun,
+  gitStatus,
+  checkShared,
   toJsonReport,
   toJUnit,
   writeImportedCollection,
@@ -107,6 +109,7 @@ import { cancelSignIn, getAccount, register, setServer, signInWithPassword, sign
 import * as ws from './workspaces.js';
 import { LiveSync } from './live.js';
 import { SyncEngine } from './sync-engine.js';
+import { watchGit } from './git-watch.js';
 import { accountClient } from './account.js';
 
 /** Only folders the user picked (or reopened from settings) may be touched. */
@@ -431,6 +434,10 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     return root;
   });
 
+  // ----- M9: git (read-only) -----
+  handle(IPC.gitStatus, (_e, root: string) => gitStatus(checkRoot(root)));
+  handle(IPC.gitCheck, (_e, root: string) => checkShared(checkRoot(root)));
+
   // ----- M12: presence, team runs, stop sharing -----
   handle(IPC.presenceView, async (_e, root: string, itemId: string | null) => {
     live.view(checkRoot(root), typeof itemId === 'string' ? itemId : null);
@@ -522,6 +529,12 @@ export function registerIpc(getWindow: () => BrowserWindow | undefined): void {
     const win = BrowserWindow.fromWebContents(e.sender) ?? undefined;
     const col = await (await storeFor(r, win)).reload();
     void live.follow(r);
+    // M9: commits, checkouts and pulls made in another git tool refresh the window's git status.
+    if (win) {
+      void watchGit(r, () => {
+        if (!win.isDestroyed()) win.webContents.send(IPC.gitChanged, r);
+      }).catch(() => undefined);
+    }
     // Sends what changed here since the last pass (offline edits, a git pull); a no-op when nothing did.
     void engine?.schedule(r, 'local');
     // A linked folder: the Shared list opens this one rather than downloading again.
