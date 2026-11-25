@@ -330,6 +330,23 @@ export class SyncClient {
 
 const enc = encodeURIComponent;
 
+const NETWORK_CODES = /^(ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_(CONNECT_TIMEOUT|SOCKET|CLOSED|HEADERS_TIMEOUT|BODY_TIMEOUT))$/;
+
+/**
+ * True when the server could not be reached (as opposed to answering with an
+ * error). Looks at error codes too: a refused connection to a host with several
+ * addresses (localhost: ::1 and 127.0.0.1) is an AggregateError with an empty
+ * message, its code on the error and on each of `errors`.
+ */
+export function isNetworkError(err: unknown): boolean {
+  if (err instanceof SyncError) return false;
+  const e = err as { code?: unknown; message?: unknown; errors?: unknown; cause?: unknown };
+  if (typeof e?.code === 'string' && NETWORK_CODES.test(e.code)) return true;
+  if (Array.isArray(e?.errors) && e.errors.some(isNetworkError)) return true;
+  if (e?.cause && e.cause !== err && isNetworkError(e.cause)) return true;
+  return /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|fetch failed|socket hang up/i.test(String(e?.message ?? ''));
+}
+
 /** The token in an invitation link (…/invite/<token>), or the text itself if it is a bare token. */
 export function invitationToken(tokenOrLink: string): string {
   const s = tokenOrLink.trim();

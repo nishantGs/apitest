@@ -6,6 +6,7 @@ import {
   itemHashes,
   itemsToBundle,
   loadCollection,
+  isNetworkError,
   readSyncLink,
   writeSyncLink,
   type SyncClient,
@@ -69,7 +70,7 @@ interface Folder {
 }
 
 const statusOf = (err: unknown) => (err as { status?: number })?.status;
-const isNetwork = (err: unknown) => !statusOf(err) && /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|fetch failed|connect|socket/i.test(String((err as Error)?.message ?? err));
+const isNetwork = (err: unknown) => !statusOf(err) && (isNetworkError(err) || /connect|socket/i.test(String((err as Error)?.message ?? err)));
 const bare = (it: SyncItem): SyncItem => ({ id: it.id, kind: it.kind, parentId: it.parentId, sort: it.sort, name: it.name, fileName: it.fileName, data: it.data }) as SyncItem;
 
 export class SyncEngine {

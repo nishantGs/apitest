@@ -3,6 +3,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import {
   SyncError,
+  isNetworkError,
   applyItemsToFolder,
   changedPaths,
   collectionToItems,
@@ -47,7 +48,7 @@ function friendly(err: unknown): Error {
     return new Error(err.message);
   }
   const msg = String((err as Error)?.message ?? err);
-  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|connect/i.test(msg)) return new Error('Could not reach the sync server. Check your network.');
+  if (isNetworkError(err)) return new Error('Could not reach the sync server. Check your network.');
   return err instanceof Error ? err : new Error(msg);
 }
 

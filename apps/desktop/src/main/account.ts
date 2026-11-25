@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { app, safeStorage, shell } from 'electron';
-import { SyncClient, SyncError, invitationToken, type SyncUser } from '@apitest/core';
+import { SyncClient, SyncError, invitationToken, isNetworkError, type SyncUser } from '@apitest/core';
 import type { AccountInfo, ServerSignInOptions } from '../shared/ipc.js';
 
 /*
@@ -123,7 +123,7 @@ async function options(server: string, refresh = false): Promise<ServerSignInOpt
 const message = (err: unknown) =>
   err instanceof SyncError
     ? err.message
-    : /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|fetch failed|connect/i.test(String((err as Error)?.message ?? err))
+    : isNetworkError(err)
       ? 'Could not reach the server. Check the address and your network.'
       : String((err as Error)?.message ?? err);
 

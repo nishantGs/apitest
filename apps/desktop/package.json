@@ -17,7 +17,8 @@
     "test:installed": "node test/installed.mjs",
     "docs:screenshots": "electron-vite build && node scripts/docs-screenshots.mjs",
     "icon": "node scripts/make-icon.mjs",
-    "docs:collab-screenshots": "electron-vite build && node scripts/collab-screenshots.mjs"
+    "docs:collab-screenshots": "electron-vite build && node scripts/collab-screenshots.mjs",
+    "docs:pdf": "electron scripts/md-to-pdf.mjs"
   },
   "dependencies": {
     "@apitest/core": "0.1.0",
@@ -42,6 +43,7 @@
     "electron": "45.3.3",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "marked": "^18.3.0",
     "playwright-core": "^1.65.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
