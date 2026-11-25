@@ -160,6 +160,8 @@ Importing a newer version of the same file into the collection it came from **up
 
 ## 10. Working as a team
 
+> The step-by-step guide with screenshots of two people working together is [How to collaborate](COLLABORATION.md).
+
 There are two ways to share a collection.
 
 **With git.** Keep the collection folder in a repository. Everything shared (requests, environments, examples) is committed; `.apitest/` (secrets, local values, tokens) ignores itself. Teammates clone it and open the folder. The app shows the branch and your changes, notices pulls and checkouts by itself, reports merge conflicts, and checks that nothing local is about to be committed. It never commits, pulls or pushes for you. See [Working as a team with git](GIT.md).

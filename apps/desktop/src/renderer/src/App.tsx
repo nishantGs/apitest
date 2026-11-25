@@ -405,6 +405,10 @@ export function App() {
           setTeamRunsKey((k) => k + 1);
           return;
         }
+        if (e.kind === 'members') {
+          setSharedKey((k) => k + 1);
+          return;
+        }
         if (e.kind === 'applied') {
           // Auto-sync wrote a teammate's changes into the folder; the file watcher reloads the tree.
           notify(`${e.by ? `${e.by}'s changes` : 'Changes from the workspace'} arrived: ${e.files} file${e.files === 1 ? '' : 's'} updated`);

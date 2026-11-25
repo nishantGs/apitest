@@ -344,7 +344,7 @@ In the app, a shared collection stays a normal folder on your disk (so the runne
 - **Team runs:** runner results are shared with the workspace (names, statuses, times and failures; never bodies, headers or secrets).
 - **Stop sharing:** turns the folder back into a plain collection, with the same ids.
 
-How-to with screenshots: [Working as a team](docs/USAGE.md#10-working-as-a-team).
+How-to with screenshots: [How to collaborate](docs/COLLABORATION.md) (two people, step by step), and [Working as a team with git](docs/GIT.md).
 
 ## Roadmap
 

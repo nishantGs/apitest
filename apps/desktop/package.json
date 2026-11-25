@@ -16,7 +16,8 @@
     "test:sync": "electron-vite build && node test/sync-smoke.mjs",
     "test:installed": "node test/installed.mjs",
     "docs:screenshots": "electron-vite build && node scripts/docs-screenshots.mjs",
-    "icon": "node scripts/make-icon.mjs"
+    "icon": "node scripts/make-icon.mjs",
+    "docs:collab-screenshots": "electron-vite build && node scripts/collab-screenshots.mjs"
   },
   "dependencies": {
     "@apitest/core": "0.1.0",

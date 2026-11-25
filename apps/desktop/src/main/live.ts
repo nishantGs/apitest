@@ -249,6 +249,11 @@ export class LiveSync {
       this.emit({ root: w.root, kind: 'removed', reason: msg.reason ?? 'You no longer have access to this workspace.' });
       return;
     }
+    // Someone joined, left or changed role: the Shared list counts members (M12).
+    if (msg.type === 'members.changed') {
+      this.emit({ root: w.root, kind: 'members' });
+      return;
+    }
     if (msg.collectionId !== w.collectionId) return;
     if (msg.type === 'lock.changed') {
       if (!msg.itemId) return;

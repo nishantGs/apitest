@@ -200,6 +200,8 @@ export type SyncEvent =
   | { root: string; kind: 'locks'; locks: Record<string, { name: string; mine: boolean }> }
   /** Who else has the open shared collection open, and which request (itemId null: none) (M12). */
   | { root: string; kind: 'presence'; viewers: { name: string; itemId: string | null }[] }
+  /** Members of the open collection's workspace changed (someone joined, left, or got another role). */
+  | { root: string; kind: 'members' }
   /** Someone shared a run of the open collection (M12); without its results. */
   | { root: string; kind: 'run'; run: TeamRun };
 
