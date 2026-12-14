@@ -183,6 +183,8 @@ globalThis.at = Object.freeze({
   crypto: {
     sha256: (s, enc) => __host_hash('sha256', String(s), enc || 'hex'),
     hmacSha256: (key, msg, enc) => __host_hmac('sha256', String(key), String(msg), enc || 'hex'),
+    sha512: (s, enc) => __host_hash('sha512', String(s), enc || 'hex'),
+    hmacSha512: (key, msg, enc) => __host_hmac('sha512', String(key), String(msg), enc || 'hex'),
   },
 });
 `;
@@ -225,8 +227,12 @@ export async function runScript(code: string, input: ScriptInput, limits: Script
     });
     host('__host_uuid', () => randomUUID());
     host('__host_base64', (dir, s) => (dir === 'decode' ? Buffer.from(s, 'base64').toString('utf8') : Buffer.from(s, 'utf8').toString('base64')));
-    host('__host_hash', (alg, s, enc) => createHash(alg).update(s, 'utf8').digest(enc === 'base64' ? 'base64' : 'hex'));
-    host('__host_hmac', (alg, key, msg, enc) => createHmac(alg, key).update(msg, 'utf8').digest(enc === 'base64' ? 'base64' : 'hex'));
+    const algorithm = (alg: string) => {
+      if (alg !== 'sha256' && alg !== 'sha512') throw new Error(`unsupported hash ${alg}`);
+      return alg;
+    };
+    host('__host_hash', (alg, s, enc) => createHash(algorithm(alg)).update(s, 'utf8').digest(enc === 'base64' ? 'base64' : 'hex'));
+    host('__host_hmac', (alg, key, msg, enc) => createHmac(algorithm(alg), key).update(msg, 'utf8').digest(enc === 'base64' ? 'base64' : 'hex'));
     const inputHandle = vm.newString(JSON.stringify(input));
     vm.setProp(vm.global, '__input', inputHandle);
     inputHandle.dispose();

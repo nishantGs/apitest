@@ -142,6 +142,8 @@ Put `.not` before any matcher to negate it: `at.expect(body.errors).not.toBeTrut
 | `at.base64.encode(text)` / `.decode(text)` | UTF-8 text ↔ base64 |
 | `at.crypto.sha256(text[, 'hex' \| 'base64'])` | hash (hex by default) |
 | `at.crypto.hmacSha256(key, text[, 'hex' \| 'base64'])` | HMAC-SHA256 (hex by default) |
+| `at.crypto.sha512(text[, 'hex' \| 'base64'])` | SHA-512 hash (hex by default) |
+| `at.crypto.hmacSha512(key, text[, 'hex' \| 'base64'])` | HMAC-SHA512 (hex by default) |
 
 ### Console
 

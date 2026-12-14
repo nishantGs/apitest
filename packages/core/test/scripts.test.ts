@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -86,6 +86,17 @@ describe('sandbox: the at API', () => {
     expect(hmac64).toBe(createHmac('sha256', 'key').update('msg').digest('base64'));
     expect([b64, decoded]).toEqual(['aMOpbGxv', 'héllo']);
     expect(uuid).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('has SHA-512 and HMAC-SHA512 helpers that match Node', async () => {
+    const r = await runScript(
+      `console.log(at.crypto.hmacSha512('key', 'msg'), at.crypto.sha512('abc'), at.crypto.hmacSha512('key', 'msg', 'base64'));`,
+      input(),
+    );
+    const [hmac, sha, hmac64] = r.logs[0].message.split(' ');
+    expect(hmac).toBe(createHmac('sha512', 'key').update('msg').digest('hex'));
+    expect(sha).toBe(createHash('sha512').update('abc').digest('hex'));
+    expect(hmac64).toBe(createHmac('sha512', 'key').update('msg').digest('base64'));
   });
 
   it('has no access to the file system, network, process or timers', async () => {
