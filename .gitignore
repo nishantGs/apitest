@@ -7,3 +7,5 @@ deploy/.env
 
 # Local sync server data (APITEST_PGLITE_DIR=./data)
 /data/
+.neon
+.env.local
