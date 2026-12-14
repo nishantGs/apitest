@@ -11,7 +11,7 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "dist": "electron-vite build && electron-builder --win",
+    "dist": "electron-vite build --mode release && electron-builder --win",
     "test:smoke": "electron-vite build && node test/smoke.mjs && node test/sync-smoke.mjs",
     "test:sync": "electron-vite build && node test/sync-smoke.mjs",
     "test:installed": "node test/installed.mjs",
