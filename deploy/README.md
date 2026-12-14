@@ -6,6 +6,8 @@ The server is `apps/server` (Node, Fastify, PostgreSQL, WebSocket). This folder 
 
 > Status (M12 done): the app shows who is viewing which request, runs of a shared collection are listed for the whole team (Team runs, without bodies or headers), and Stop sharing turns a shared folder back into a plain collection with the same ids. Since M11c, sharing works like Postman. People only sign in (the installer can carry your server address), every account has **My Workspace**, the **Share** button puts a collection in a team workspace, invitations go out **by email**, and shared collections are listed in the app's sidebar. Before that (M11): the desktop app signs in (email/password, "Sign in with Google" and other providers), creates and joins workspaces, invites people, and keeps shared collections in sync by itself: each save goes up as that one item, teammates' saves arrive within a second or two, and a request someone is editing is locked for everyone else (with their name). Changes made offline are sent later.
 
+**For free, without a server of your own:** [FREE-HOSTING.md](FREE-HOSTING.md) (Render + Neon, Google/Microsoft sign-in, and the installer built by GitHub Actions).
+
 ## Run it with Docker Compose
 
 You need a machine with Docker, a DNS name pointing at it, and ports 80 and 443 open.

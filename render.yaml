@@ -1,0 +1,38 @@
+# Render Blueprint: the apitest sync server on Render's free plan.
+# Render dashboard → New → Blueprint → pick this repository. See deploy/FREE-HOSTING.md.
+# The database is a free Neon Postgres (Render's own free Postgres is deleted after 30 days).
+services:
+  - type: web
+    name: apitest-server
+    runtime: docker
+    plan: free
+    dockerfilePath: ./apps/server/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    autoDeploy: true
+    # Only redeploy when the server or core changes, not for app or docs commits.
+    buildFilter:
+      paths:
+        - apps/server/**
+        - packages/core/**
+        - package-lock.json
+    envVars:
+      # Neon connection string, e.g. postgresql://user:pass@ep-xxx.region.aws.neon.tech/neondb?sslmode=require
+      - key: DATABASE_URL
+        sync: false
+      # invite: the first account, then invited people only.
+      - key: APITEST_SIGNUP
+        value: invite
+      # Sign in with Google. Redirect URI: https://<service>.onrender.com/api/auth/oidc/google/callback
+      - key: APITEST_GOOGLE_CLIENT_ID
+        sync: false
+      - key: APITEST_GOOGLE_CLIENT_SECRET
+        sync: false
+      # Sign in with Microsoft. Redirect URI: https://<service>.onrender.com/api/auth/oidc/microsoft/callback
+      - key: APITEST_MICROSOFT_CLIENT_ID
+        sync: false
+      - key: APITEST_MICROSOFT_CLIENT_SECRET
+        sync: false
+      # "organizations" = any work or school account; "common" also allows personal Microsoft accounts.
+      - key: APITEST_MICROSOFT_TENANT
+        value: organizations

@@ -76,7 +76,8 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
   return {
     port,
     host: env.HOST ?? '0.0.0.0',
-    publicUrl: (env.APITEST_PUBLIC_URL ?? `http://localhost:${port}`).replace(/\/+$/, ''),
+    // RENDER_EXTERNAL_URL: set by Render (deploy/FREE-HOSTING.md), so a free Render service needs no address typed in.
+    publicUrl: (env.APITEST_PUBLIC_URL || env.RENDER_EXTERNAL_URL || `http://localhost:${port}`).replace(/\/+$/, ''),
     databaseUrl: env.DATABASE_URL || undefined,
     pgliteDir: env.APITEST_PGLITE_DIR || undefined,
     signup,

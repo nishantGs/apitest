@@ -1,0 +1,40 @@
+name: Release
+# Builds the Windows installer with your sync server built in and attaches it to a GitHub release.
+#   1. Repository → Settings → Secrets and variables → Actions → Variables: APITEST_SERVER = https://<service>.onrender.com
+#   2. Bump "version" in apps/desktop/package.json, commit, then: git tag v0.1.1 && git push origin v0.1.1
+# Or run it by hand from the Actions tab (workflow_dispatch): the installer is then only a build artifact.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Build installer
+        env:
+          MAIN_VITE_APITEST_SERVER: ${{ vars.APITEST_SERVER }}
+          # electron-builder must not try to publish by itself.
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist -w @apitest/desktop -- --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apitest-installer
+          path: apps/desktop/release/apitest-setup-*.exe
+      - if: startsWith(github.ref, 'refs/tags/v')
+        name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release create "$GITHUB_REF_NAME" apps/desktop/release/apitest-setup-*.exe --title "apitest $GITHUB_REF_NAME" --generate-notes
